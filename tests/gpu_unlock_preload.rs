@@ -194,6 +194,9 @@ fn a_rejected_module_stops_a_local_task_before_any_module_is_unloaded() {
     assert!(error.raw.unwrap().contains("Invalid module format"));
     assert_eq!(error.command.unwrap()[0], "insmod");
     assert_eq!(host.count("rmmod"), 0);
+    let settings = state.gpu_settings.as_ref().expect("snapshot result");
+    assert_eq!(settings.skipped_reason, None);
+    assert!(settings.restore.is_empty());
     assert_eq!(host.file(CANONICAL_PATH).as_deref(), Some(OLD_BYTES));
 }
 

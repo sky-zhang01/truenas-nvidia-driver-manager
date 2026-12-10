@@ -1549,3 +1549,5 @@ dialog.upload-dialog[open] { display: flex; flex-direction: column; }
 @media (min-width: 700px) {
   .upload-download-version .hint { flex: 1 1 18rem; }
 }
+
+.task-gpu-settings { overflow-wrap: anywhere; }

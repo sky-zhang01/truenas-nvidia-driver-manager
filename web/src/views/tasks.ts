@@ -46,6 +46,7 @@ import {
 import { startPolling, POLL_MS, type Poller } from "../poll.js";
 import { gpuUserText, gpuUsersNode, watchGpuUsers } from "../gpu-users.js";
 import { plannedSteps, type StepPlan } from "../task-steps.js";
+import { taskGpuSettingsText } from "../gpu-settings.js";
 
 function taskTimeText(ms: number | null | undefined, lang: App["lang"]): string {
   const text = formatTaskTime(ms);
@@ -307,6 +308,9 @@ export function logParams(key: string, payload: unknown): Params {
     }
     case "log.phase_enter":
       params["phase"] = logKey("phase.", p["phase"]);
+      break;
+    case "log.gpu_settings_snapshot_failed":
+      params["snapshot_error"] = logKey("gpu.settings.reason.", p["snapshot_error"]);
       break;
     case "log.finished":
       params["status"] = logKey("status.", p["status"]);
@@ -765,6 +769,8 @@ function renderTaskNotice(app: App, noticeArea: HTMLElement, detail: TaskDetail,
     if (!gpuListRendered) noticeArea.append(queryFailed(`query.object.${e.type}`, e.reason, e.raw ?? null, lang));
     else if (e.raw) noticeArea.append(el("pre", { class: "raw-output", text: e.raw }));
   }
+  const settingsText = taskGpuSettingsText(detail, lang, app.homeSnapshot?.gpus);
+  if (settingsText) noticeArea.append(el("p", { class: "task-gpu-settings", text: settingsText }));
 }
 
 function renderTaskTerminal(app: App, terminalExtra: HTMLElement, detail: TaskDetail): void {
@@ -990,6 +996,10 @@ export function renderTask(app: App, container: HTMLElement, taskId: string): vo
       const noticeSig = JSON.stringify([
         detail.notice,
         detail.gpu_users,
+        detail.gpu_settings,
+        detail.replace,
+        detail.nvidia_smi_gpus,
+        app.homeSnapshot?.gpus,
         detail.version_change,
         detail.loaded_version_start,
         detail.loaded_version_end,

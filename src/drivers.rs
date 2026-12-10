@@ -195,10 +195,7 @@ pub fn can_update(row: &Row, kernel: &str) -> bool {
     let Some(record) = row.record_ok() else {
         return false;
     };
-    if record.target_kernel != kernel {
-        return false;
-    }
-    true
+    record.target_kernel == kernel
 }
 
 /// Why a row cannot be deleted. "In use" is decided on its own, independent of the displayed

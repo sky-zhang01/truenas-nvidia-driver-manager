@@ -54,3 +54,14 @@ test("read failures use one Chinese term while uncertain usage remains a separat
   assert.equal(MESSAGES["gpu.badge.unknown"]!.zh, "无法判断");
   assert.equal(MESSAGES["gpu.badge.unknown.hint"]!.zh, "无法判断是否在使用显卡，建议一并停止。");
 });
+
+test("GPU settings copy names user values and separates settings failure from driver failure", () => {
+  assert.equal(MESSAGES["gpu.settings.power"]!.en, "power limit of {watts} W on {gpu}");
+  assert.equal(MESSAGES["gpu.settings.power"]!.zh, "{gpu}的功耗上限（{watts} W）");
+  assert.equal(MESSAGES["gpu.settings.failed"]!.en, "{item} could not be restored ({reason})");
+  assert.equal(MESSAGES["gpu.settings.failed"]!.zh, "{item}未能恢复（{reason}）");
+  assert.equal(MESSAGES["gpu.settings.persistence"]!.zh, "{gpu}的持久模式");
+  assert.equal(MESSAGES["gpu.settings.reason.driver_not_confirmed"]?.en, "the driver was not confirmed working");
+  assert.equal(MESSAGES["gpu.settings.reason.driver_not_confirmed"]?.zh, "未能确认驱动正常工作");
+  assert.equal(MESSAGES["log.gpu_settings_snapshot_failed"]?.en, "GPU settings could not be read before the update: {snapshot_error}.");
+});

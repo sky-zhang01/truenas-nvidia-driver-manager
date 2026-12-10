@@ -356,7 +356,11 @@ fn prepare(host: &FakeHost, scenario: &str) {
             let restore = scenario == "module_race_restore";
             host.autoload_on_write(restore);
             if restore {
-                host.preset_once("nvidia-smi", &[], common::FakeOutput::code(18));
+                host.preset_once(
+                    "nvidia-smi",
+                    &["--query-gpu=driver_version", "--format=csv,noheader"],
+                    common::FakeOutput::code(18),
+                );
             }
         }
         "no_link" => host.remove("/run/extensions/nvidia.raw"),

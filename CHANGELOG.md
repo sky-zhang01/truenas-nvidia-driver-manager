@@ -4,6 +4,19 @@
 
 Each version starts with one line on what it means for you. Under it, "Before you update" comes first (only when you have something to do), then "New", "Changed" and "Fixed". The last bullet, when there is one, is for developers.
 
+## 0.4.2
+
+Driver updates now put back the persistence mode and custom power limit you had set before the update.
+
+Changed:
+
+- The driver version list now includes 580.196.11, 595.112.13, 620.73.04 and 620.85.02, ready to install.
+
+Fixed:
+
+- After a driver update or a successful restore of the original driver, enabled persistence mode and power limits changed from the default are restored and read back. The task page names the GPU and settings restored, or explains why they could not be restored. Settings are left alone if the task stops before unloading. After unloading, settings are restored only when the driver is confirmed working; a settings failure does not change the task result.
+- For developers: updated Rust security dependencies and build and release tools.
+
 ## 0.4.1
 
 After a TrueNAS upgrade, the operations guide shows you how to check the driver and install yours again. The built-in GPU list now includes drivers and cards NVIDIA has published through 620.70.06, and when the NVIDIA driver extension is missing the notice gives the switch location for TrueNAS 25.10 and for TrueNAS 27.
