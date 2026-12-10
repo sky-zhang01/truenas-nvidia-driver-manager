@@ -4,6 +4,7 @@ pub mod build;
 pub mod build_env;
 pub mod check;
 pub mod download;
+pub mod gpu_settings;
 pub mod original;
 pub mod replace;
 pub mod unlock_firmware;
@@ -329,6 +330,9 @@ fn execute(ctx: &mut RunCtx, prepared: Option<build_env::BuildEnv>) -> Result<()
 
 /// Apply the prepared image, then restore the saved original if its checks fail.
 fn stage_apply(ctx: &mut RunCtx, plan_source: &task_state::PlanSource) -> Result<(), FlowStop> {
+    if !gpu_settings::capture(ctx) {
+        return Err(FlowStop::Interrupted);
+    }
     let unlock_rule = stage_unlock_preload(ctx, plan_source)?;
     let update = replace::unload(ctx, Pass::Update).or_else(|e| module_error(ctx, e))?;
     replace::write(ctx, &update, None).or_else(|e| module_error(ctx, e))?;
@@ -344,7 +348,10 @@ fn stage_apply(ctx: &mut RunCtx, plan_source: &task_state::PlanSource) -> Result
     if passed {
         return finish_as(ctx, Status::Succeeded).map_err(|_| FlowStop::Interrupted);
     }
+    stage_restore(ctx)
+}
 
+fn stage_restore(ctx: &mut RunCtx) -> Result<(), FlowStop> {
     let original = match original::usable_original(ctx) {
         Ok(row) => row,
         Err(missing) => {
@@ -552,6 +559,9 @@ fn finish_as(ctx: &mut RunCtx, status: Status) -> Result<(), ()> {
 #[allow(clippy::result_unit_err)]
 fn finish_terminal(ctx: &mut RunCtx, terminal: Option<Status>) -> Result<(), ()> {
     let terminal = terminal.or((ctx.state.status != Status::Running).then_some(ctx.state.status));
+    let passed = matches!(terminal, Some(Status::Succeeded | Status::StockRestored))
+        && ctx.state.checks.last().is_some_and(|check| check.passed);
+    gpu_settings::finish(ctx, passed);
     // The final version observation may be interrupted. Until its final atomic write
     // the persisted state must remain RUNNING with no finished_at.
     ctx.state.status = Status::Running;

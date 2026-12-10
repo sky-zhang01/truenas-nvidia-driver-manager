@@ -14,6 +14,86 @@ export interface Message {
 }
 
 export const MESSAGES: Record<string, Message> = {
+  "gpu.settings.summary": {
+    "zh": "显卡设置：{items}。",
+    "en": "GPU settings: {items}.",
+  },
+  "gpu.settings.gpu": {
+    "zh": "{name}（{address}）",
+    "en": "{name} ({address})",
+  },
+  "gpu.settings.persistence": {
+    "zh": "{gpu}的持久模式",
+    "en": "persistence mode on {gpu}",
+  },
+  "gpu.settings.power": {
+    "zh": "{gpu}的功耗上限（{watts} W）",
+    "en": "power limit of {watts} W on {gpu}",
+  },
+  "gpu.settings.power_unknown": {
+    "zh": "{gpu}的功耗上限",
+    "en": "power limit on {gpu}",
+  },
+  "gpu.settings.restored": {
+    "zh": "{item}已恢复",
+    "en": "{item} restored",
+  },
+  "gpu.settings.failed": {
+    "zh": "{item}未能恢复（{reason}）",
+    "en": "{item} could not be restored ({reason})",
+  },
+  "gpu.settings.skipped": {
+    "zh": "显卡设置未恢复：{reason}。",
+    "en": "GPU settings were not restored because {reason}.",
+  },
+  "gpu.settings.snapshot_failed": {
+    "zh": "重新加载前未能保存显卡设置（{reason}）。",
+    "en": "GPU settings could not be saved before reload ({reason}).",
+  },
+  "gpu.settings.reason.value_unreadable": {
+    "zh": "无法读取设置值",
+    "en": "value could not be read",
+  },
+  "gpu.settings.reason.command_failed": {
+    "zh": "命令执行失败",
+    "en": "command failed",
+  },
+  "gpu.settings.reason.gpu_not_found": {
+    "zh": "重新加载后未找到显卡",
+    "en": "GPU not found after reload",
+  },
+  "gpu.settings.reason.value_out_of_range": {
+    "zh": "超出驱动允许范围",
+    "en": "outside the driver's allowed range",
+  },
+  "gpu.settings.reason.readback_mismatch": {
+    "zh": "读回的值不符",
+    "en": "readback did not match",
+  },
+  "gpu.settings.reason.driver_not_confirmed": {
+    "zh": "未能确认驱动正常工作",
+    "en": "the driver was not confirmed working",
+  },
+  "gpu.settings.reason.snapshot_failed": {
+    "zh": "更新前的设置未能保存",
+    "en": "the previous settings could not be saved",
+  },
+  "gpu.settings.reason.unknown": {
+    "zh": "原因未知",
+    "en": "reason unknown",
+  },
+  "log.gpu_settings_snapshot": {
+    "zh": "已记录更新前的显卡设置。",
+    "en": "Recorded GPU settings before the update.",
+  },
+  "log.gpu_settings_snapshot_failed": {
+    "zh": "更新前未能读取显卡设置：{snapshot_error}。",
+    "en": "GPU settings could not be read before the update: {snapshot_error}.",
+  },
+  "log.gpu_settings_restore": {
+    "zh": "已记录显卡设置的恢复结果。",
+    "en": "Recorded the GPU settings restoration result.",
+  },
   "upload.complete.manual": {
     "zh": "✓ 5 个文件已就绪。驱动 {version}（手动填写），toolkit {toolkit}。",
     "en": "✓ All 5 files are ready. Driver {version} (entered manually), toolkit {toolkit}.",

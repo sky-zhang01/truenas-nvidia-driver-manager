@@ -2133,7 +2133,11 @@ fn external_old_module_during_update_is_corrected_once() {
 #[test]
 fn external_new_module_during_restore_is_corrected_once() {
     let host = scene(true);
-    host.preset_once("nvidia-smi", &[], FakeOutput::code(18));
+    host.preset_once(
+        "nvidia-smi",
+        &["--query-gpu=driver_version", "--format=csv,noheader"],
+        FakeOutput::code(18),
+    );
     host.autoload_on_write(true);
     assert_eq!(run(&host), std::process::ExitCode::SUCCESS);
     let state = persisted(&host);

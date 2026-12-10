@@ -25,7 +25,7 @@ requireRule(leak.includes('    permissions:\n      contents: read\n'), 'public s
 requireRule(!/secrets\.|FORBIDDEN_|--content-only/.test(leak), 'public scan must be complete and independent of private policy');
 requireRule(leak.includes('persist-credentials: false'), 'checkout must not retain credentials');
 requireRule(leak.includes('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1'), 'reuse the pinned checkout');
-requireRule(leak.includes('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0'), 'reuse the pinned Node setup');
+requireRule(leak.includes('actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0'), 'reuse the pinned Node setup');
 const steps = leak.split(/(?=^      - (?:name:|uses:))/m);
 const index = command => steps.findIndex(step => step.includes(command));
 const install = index('bash ci/install-gitleaks.sh');

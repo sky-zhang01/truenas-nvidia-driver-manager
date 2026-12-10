@@ -1730,6 +1730,7 @@ mod tests {
             error: None,
             gpu_users: None,
             nvidia_smi_gpus: None,
+            gpu_settings: None,
             state_note: None,
             released_by: None,
             released_at: None,

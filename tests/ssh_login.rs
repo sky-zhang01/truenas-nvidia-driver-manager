@@ -57,6 +57,22 @@ fn make_key(seed: u8) -> TestKey {
     }
 }
 
+fn make_ecdsa_key(curve: ssh_key::EcdsaCurve) -> TestKey {
+    let mut rng = ssh_key::rand_core::UnwrapErr(getrandom::SysRng);
+    let private = ssh_key::PrivateKey::random(&mut rng, ssh_key::Algorithm::Ecdsa { curve })
+        .expect("test ECDSA key");
+    let public_line = private
+        .public_key()
+        .to_openssh()
+        .expect("public line")
+        .trim_end()
+        .to_string();
+    TestKey {
+        public_line,
+        private,
+    }
+}
+
 /// A real SSHSIG over `message` in `namespace`, as PEM armor.
 fn sign_armor(key: &TestKey, namespace: &str, message: &[u8]) -> String {
     key.private
@@ -356,6 +372,53 @@ async fn a_valid_signature_signs_in_without_touching_the_file() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "CRLF armor must verify: {body}");
+}
+
+#[tokio::test]
+async fn ecdsa_signatures_accept_the_challenge_and_reject_a_wrong_message() {
+    for curve in [ssh_key::EcdsaCurve::NistP256, ssh_key::EcdsaCurve::NistP384] {
+        let (app, cookie) = setup_changed().await;
+        let key = make_ecdsa_key(curve);
+        let (status, body) = register_key(&app, &cookie, &key.public_line).await;
+        assert_eq!(status, StatusCode::CREATED, "{curve:?}: {body}");
+
+        let (status, body, ssh_cookie) = ssh_login_attempt(&app, &key).await;
+        assert_eq!(status, StatusCode::OK, "{curve:?}: {body}");
+        assert!(ssh_cookie.is_some(), "{curve:?}: no session cookie");
+
+        let challenge = issue_challenge(&app).await;
+        let message = challenge["challenge"].as_str().unwrap();
+        let wrong_message = format!("{message}!");
+        let (status, body, headers) = request(
+            &app,
+            Method::POST,
+            "/api/ssh/login",
+            Some(json!({
+                "challenge_id": challenge["challenge_id"],
+                "signature": sign_armor(&key, SSH_NAMESPACE, wrong_message.as_bytes()),
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{curve:?}: {body}");
+        assert_eq!(body["error"], "ssh.login_failed");
+        assert!(!headers.contains_key(header::SET_COOKIE));
+
+        let (status, body, headers) = request(
+            &app,
+            Method::POST,
+            "/api/ssh/login",
+            Some(json!({
+                "challenge_id": challenge["challenge_id"],
+                "signature": sign_armor(&key, SSH_NAMESPACE, message.as_bytes()),
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{curve:?}: {body}");
+        assert_eq!(body["error"], "ssh.challenge_invalid");
+        assert!(!headers.contains_key(header::SET_COOKIE));
+    }
 }
 
 #[tokio::test]

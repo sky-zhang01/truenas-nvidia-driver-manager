@@ -16,6 +16,8 @@ use crate::facts::ReloadTargets;
 use crate::host::{Exit, Host};
 use crate::store::{self, JsonRead, Paths, Validate};
 
+pub mod gpu_settings;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Status {
@@ -558,6 +560,9 @@ pub struct TaskState {
     /// Diagnostic only; never used to decide success or recovery.
     #[serde(default)]
     pub nvidia_smi_gpus: Option<ReadingJson<Vec<ObservedGpu>>>,
+    /// Settings captured before unloading, and their informational final readback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_settings: Option<gpu_settings::GpuSettingsRecord>,
     #[serde(default)]
     pub state_note: Option<StateNote>,
     /// The later verified task that released this task's retained directory.
@@ -605,6 +610,7 @@ impl TaskState {
             error: None,
             gpu_users: None,
             nvidia_smi_gpus: None,
+            gpu_settings: None,
             state_note: Some(note),
             released_by: None,
             released_at: None,
@@ -947,6 +953,9 @@ impl Validate for TaskState {
                 return Err("bad dataset".into());
             }
         }
+        if let Some(settings) = &self.gpu_settings {
+            settings.validate()?;
+        }
         if let Some(image) = &self.build_env_pulled_image {
             if !image_id_ok(image) {
                 return Err("bad build environment image".into());
@@ -1133,6 +1142,7 @@ pub fn new_state(id: &str, created_at: u64, plan: Plan, phase: Phase) -> TaskSta
         error: None,
         gpu_users: None,
         nvidia_smi_gpus: None,
+        gpu_settings: None,
         state_note: None,
         released_by: None,
         released_at: None,

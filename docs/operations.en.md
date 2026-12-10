@@ -29,6 +29,8 @@ For offline use or your own files, choose Upload files manually… (see [Manual 
 
 **5. Verify the result.** The task ends as Succeeded, the post-update check shows your new version, and Home shows the same version.
 
+Before unloading a loaded NVIDIA driver, the manager saves the readable persistence mode and power limit for each GPU. After the update or the restored original driver passes its check, it restores enabled persistence mode and any power limit you changed from the default, then reads them back. The task page reports changes and restoration failures. An update that stops before unloading leaves settings alone; after unloading, settings are restored only when the driver is confirmed working. Settings restoration never changes the task result.
+
 <img src="images/success-en.png" width="900" alt="A finished task that reports Update complete.">
 
 **6. Restart GPU apps.** Restart the GPU apps that were running before the change. The task page lists affected apps under "Driver version changed". Apps that report "Driver/library version mismatch" also need a restart.

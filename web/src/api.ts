@@ -338,6 +338,27 @@ export interface TaskError {
   raw: string | null;
 }
 
+export interface GpuSettingResult {
+  status: "restored" | "already_matched" | "could_not_restore" | "not_needed";
+  reason?: string | null;
+}
+
+export interface GpuSettingsRecord {
+  snapshot: {
+    pci_bus_id: string;
+    persistence_mode: boolean | null;
+    power_limit: string | number | null;
+    default_power_limit: string | number | null;
+  }[];
+  snapshot_error: string | null;
+  restore: {
+    pci_bus_id: string;
+    persistence_mode: GpuSettingResult;
+    power_limit: GpuSettingResult;
+  }[];
+  skipped_reason: string | null;
+}
+
 export interface TaskDetail {
   recovery_material_kept: boolean;
   released_by?: string;
@@ -360,6 +381,7 @@ export interface TaskDetail {
   error: TaskError | null;
   gpu_users: { checked_at?: number; users: ObjectEntry[]; errors: CategoryError[] } | null;
   nvidia_smi_gpus?: Reading<{ name: string; pci_address: string }[]> | null;
+  gpu_settings?: GpuSettingsRecord | null;
   version_change: boolean;
   /** Present only while this running task has been waiting for the GPU for about three seconds. */
   waiting_gpu?: boolean;

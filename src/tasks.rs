@@ -913,6 +913,7 @@ fn read_known_state(
         updated.status = Status::Interrupted;
         updated.finished_at = Some(facts.now);
         updated.waiting_gpu = None;
+        updated.note_gpu_settings_interruption();
         if task_state::write(h, p, &updated).is_ok() {
             crate::log::info(
                 Event::TaskInterrupted,

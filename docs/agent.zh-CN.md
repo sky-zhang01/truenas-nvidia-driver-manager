@@ -185,6 +185,10 @@ fi
 显卡使用者查询包含 Docker 应用与 Incus 实例：先用 `container.query` 内嵌的设备列表，仅在该接口不存在时回退 `virt.instance.*`；两者都不存在视为没有实例。任务详情字段 `.nvidia_smi_gpus` 为 `{value: [{name, pci_address}]}` 或 `{unknown: {key, params}}`，`null` 表示尚未记录诊断查询。它对应最后一次替换后检查，包括恢复检查。只把它作为诊断证据；显卡列表无法读取不否定已通过的驱动检查，也不触发恢复。
 
 
+任务详情还包含 `.gpu_settings`：`null` 表示没有可用的设置记录，包括旧任务。否则其中有 `snapshot`、`snapshot_error`、`restore` 和 `skipped_reason`。`snapshot[]` 每项以 `pci_bus_id` 为键，`persistence_mode` 是布尔值或 `null`，`power_limit` / `default_power_limit` 是以瓦为单位的准确十进制字符串或 `null`。`restore[]` 每项带同一 `pci_bus_id`，并分别用 `persistence_mode` 和 `power_limit` 对象记录 `{status, reason?}`。状态为 `restored`（已设回并读回确认）、`already_matched`（当前值原本就一致）、`could_not_restore`（应报告原因）或 `not_needed`（原值为默认值，或更新前无法读取）。更新前不支持的设置不算恢复失败。
+
+逐卡报告这些结果，与驱动结果分开：设置恢复不会改变 `.status` 或 `.checks`。`snapshot_error` 记录卸载前的读取失败。`skipped_reason: "driver_not_confirmed"` 表示模块已卸载，但未能确认驱动正常工作，因此没有设置这些值；它不表示已运行驱动检查。任务没有卸载任何模块时，不显示设置恢复或跳过提示，即使读取快照失败。任务开始时没有加载 NVIDIA 驱动，就没有要恢复的快照；"No devices were found" 也视为没有要保存的值。任务页沿用已有显卡读数中的名称，并显示标准 PCI 地址；记录中的 `pci_bus_id` 仍用于匹配显卡。
+
 ## 5. 如实报告结果并处理失败
 
 报告任务 id、请求目标、状态、前后加载版本、适用检查读数、错误和剩余动作。`SUCCEEDED` 表示请求的替换完成；`STOCK_RESTORED` 表示失败后恢复到已保存原版，请求的更新没有成功；`FAILED` 表示需要核查主机与恢复详情；`INTERRUPTED` 表示任务中断，恢复结果须核对恢复检查。`RUNNING` 表示仍在运行；`UNKNOWN` 表示无法确定。不能仅凭 `FAILED` 或当前版本与之前相同，就认定恢复成功。
