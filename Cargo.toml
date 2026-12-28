@@ -33,7 +33,7 @@ argon2 = "0.6"
 getrandom = "0.4"
 libc = "0.2"
 # SSHSIG sign-in: pin the version and explicitly exclude RSA from the supported algorithms.
-ssh-key = { version = "=0.7.0", default-features = false, features = ["alloc", "ed25519", "p256", "p384", "sha2"] }
+ssh-key = { version = "=0.7.1", default-features = false, features = ["alloc", "ed25519", "p256", "p384", "sha2"] }
 # Reject weak and low-order Ed25519 public keys.
 ed25519-dalek = "3.0"
 # The tensor unlock's firmware is generated from the NVIDIA installer in process: a zstd tar
