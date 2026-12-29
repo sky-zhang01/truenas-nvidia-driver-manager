@@ -544,9 +544,16 @@ label {
     justify-content: center;
     gap: 2px;
     min-height: 3.75rem;
-    padding: 0.25rem;
+    padding: 0.25rem 0.15rem;
     border-radius: 0;
-    font-size: 0.78rem;
+    font-size: 0.75rem;
+    text-align: center;
+    line-height: 1.2;
+  }
+
+  .app-nav .nav-label {
+    max-width: 100%;
+    overflow-wrap: break-word;
   }
 
   .app-nav a[aria-current="page"] {
@@ -770,11 +777,6 @@ dialog.nvm-dialog p {
 .inline-reason {
   color: var(--muted);
   font-size: 0.9rem;
-}
-
-.readings,
-.reading {
-  display: block;
 }
 
 .readings {
@@ -1084,7 +1086,6 @@ html[data-theme="plate-dark"] dialog.nvm-dialog::before {
 }
 
 .upload-summary,
-.upload-version,
 .upload-progress {
   margin-top: 0.5rem;
 }
@@ -1104,32 +1105,12 @@ html[data-theme="plate-dark"] dialog.nvm-dialog::before {
   display: none;
 }
 
-/* Use :not(:empty) in family selectors; their specificity would otherwise defeat an :empty reset and paint empty panels. */
-
-html[data-theme="focused-light"] .gpu-area:not(:empty),
-html[data-theme="focused-light"] .catalog-area:not(:empty),
-html[data-theme="focused-light"] .catalog-describe:not(:empty),
-html[data-theme="focused-light"] .drivers-table:not(:empty),
-html[data-theme="focused-light"] .task-state:not(:empty),
-html[data-theme="focused-light"] .task-times:not(:empty),
-html[data-theme="focused-dark"] .gpu-area:not(:empty),
-html[data-theme="focused-dark"] .catalog-area:not(:empty),
-html[data-theme="focused-dark"] .catalog-describe:not(:empty),
-html[data-theme="focused-dark"] .drivers-table:not(:empty),
-html[data-theme="focused-dark"] .task-state:not(:empty),
-html[data-theme="focused-dark"] .task-times:not(:empty),
-html[data-theme="plate-light"] .gpu-area:not(:empty),
-html[data-theme="plate-light"] .catalog-area:not(:empty),
-html[data-theme="plate-light"] .catalog-describe:not(:empty),
-html[data-theme="plate-light"] .drivers-table:not(:empty),
-html[data-theme="plate-light"] .task-state:not(:empty),
-html[data-theme="plate-light"] .task-times:not(:empty),
-html[data-theme="plate-dark"] .gpu-area:not(:empty),
-html[data-theme="plate-dark"] .catalog-area:not(:empty),
-html[data-theme="plate-dark"] .catalog-describe:not(:empty),
-html[data-theme="plate-dark"] .drivers-table:not(:empty),
-html[data-theme="plate-dark"] .task-state:not(:empty),
-html[data-theme="plate-dark"] .task-times:not(:empty) {
+.gpu-area:not(:empty),
+.catalog-area:not(:empty),
+.catalog-describe:not(:empty),
+.drivers-table:not(:empty),
+.task-state:not(:empty),
+.task-times:not(:empty) {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius, 6px);
@@ -1141,17 +1122,6 @@ html[data-theme="plate-dark"] .task-times:not(:empty) {
 .app-main > h2,
 .login-stack > h2 {
   margin: 0.25rem 0 0.5rem;
-}
-
-.gpu-area:empty,
-.catalog-area:empty,
-.catalog-describe:empty,
-.task-state:empty {
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  padding: 0;
-  margin: 0;
 }
 
 .app-main table {
@@ -1502,7 +1472,7 @@ dialog.upload-dialog[open] { display: flex; flex-direction: column; }
 .upload-dialog button, .upload-dialog a, .upload-dialog summary { min-height: 44px; }
 .upload-dialog a { display: inline-flex; gap: 0.3em; align-items: center; }
 .upload-dialog summary { cursor: pointer; align-content: center; }
-.upload-drop { display: flex; gap: 0.75rem; align-items: center; justify-content: center; flex-wrap: wrap; padding: 0.75rem; border: 1px dashed var(--border); margin-top: 1rem; }
+.upload-drop { display: flex; gap: 0.75rem; align-items: center; justify-content: center; flex-wrap: wrap; padding: 0.25rem 0.75rem; border: 1px dashed var(--border); margin-top: 0.5rem; }
 .upload-drop.dragover { outline: 2px solid var(--fg); outline-offset: 2px; }
 .other-version { margin-top: 0.75rem; }
 .other-version label { margin-right: 0.5rem; }
@@ -1510,9 +1480,9 @@ dialog.upload-dialog[open] { display: flex; flex-direction: column; }
 .upload-download-version .hint { flex-basis: 100%; margin: 0; }
 .upload-download-version input, .upload-download-version select { max-width: 100%; }
 .upload-slots { list-style: none; margin: 0; padding: 0; }
-.upload-slot { padding: 0.65rem 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.upload-slot { padding: 0.1rem 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .upload-slot:last-child { border-bottom: 0; }
-.upload-slot h4, .upload-summary > h4 { margin: 1rem 0 0.45rem; }
+.upload-slot h4, .upload-summary > h4 { margin: 0.7rem 0 0.3rem; }
 .upload-slot-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.3rem 0.65rem; }
 .upload-slot-row strong { flex: 1 1 14rem; font-size: 0.95rem; }
 .upload-slot-symbol { color: var(--fg); font-weight: bold; }
@@ -1537,17 +1507,113 @@ dialog.upload-dialog[open] { display: flex; flex-direction: column; }
   .upload-dialog *, .upload-dialog progress { animation: none; transition: opacity 0.01ms; }
 }
 .upload-body p { margin: 0.35rem 0; line-height: 1.45; }
-.upload-slot { padding: 0.4rem 0; }
-.upload-slot h4, .upload-summary > h4 { margin-top: 0.7rem; margin-bottom: 0.3rem; }
 .upload-run-why { display: flex; align-items: center; gap: 0.5rem 1rem; flex-wrap: wrap; }
 .upload-run-why p { flex: 1 1 16rem; }
 .upload-slot-row > a { margin-left: auto; }
 .upload-file-want code { font-size: 0.85rem; }
 .upload-dialog [hidden] { display: none; }
-.upload-drop { padding: 0.25rem 0.75rem; margin-top: 0.5rem; }
-.upload-slot { padding-block: 0.1rem; }
 @media (min-width: 700px) {
   .upload-download-version .hint { flex: 1 1 18rem; }
 }
 
 .task-gpu-settings { overflow-wrap: anywhere; }
+
+.nvreg-fieldset {
+  margin: 0.9rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 4px);
+}
+.nvreg-fieldset legend {
+  font-weight: 600;
+  padding: 0 0.35rem;
+}
+.nvreg-intro {
+  margin: 0.15rem 0 0.65rem;
+}
+.nvreg-field {
+  margin: 0.55rem 0;
+}
+.nvreg-field label {
+  display: block;
+  margin-bottom: 0.25rem;
+}
+.nvreg-field select {
+  max-width: 100%;
+}
+.nvreg-hint {
+  margin: 0.2rem 0 0;
+}
+
+.gpu-policy-list {
+  display: grid;
+  gap: 1rem;
+  margin-top: 0.75rem;
+}
+
+.gpu-policy-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 4px);
+  padding: 1rem 1.25rem;
+  box-shadow: var(--shadow);
+}
+
+.gpu-policy-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.gpu-policy-title {
+  margin: 0;
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+
+.gpu-policy-meta {
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.gpu-policy-live {
+  margin-bottom: 0.9rem;
+}
+
+.gpu-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.75rem 1rem;
+}
+
+.gpu-policy-field {
+  min-width: 0;
+}
+
+.gpu-policy-field label {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-weight: 500;
+}
+
+.gpu-policy-field input,
+.gpu-policy-field select {
+  width: 100%;
+  max-width: 100%;
+}
+
+.gpu-policy-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+@media (max-width: 520px) {
+  .gpu-policy-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

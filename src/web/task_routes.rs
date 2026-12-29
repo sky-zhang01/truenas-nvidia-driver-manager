@@ -36,14 +36,7 @@ pub(super) fn task_source_json(state: Option<&TaskState>) -> Value {
             } => {
                 let mut obj = serde_json::Map::new();
                 obj.insert("kind".into(), json!("local"));
-                obj.insert(
-                    "row_kind".into(),
-                    json!(match row_kind {
-                        crate::task_state::RowKind::Official => "official",
-                        crate::task_state::RowKind::Upload => "upload",
-                        crate::task_state::RowKind::Original => "original",
-                    }),
-                );
+                obj.insert("row_kind".into(), json!(row_kind.as_str()));
                 if let Some(f) = fingerprint {
                     obj.insert("fingerprint".into(), json!(f));
                 }
@@ -333,69 +326,99 @@ fn unknown_task_response(
     }))
 }
 
-/// task detail when reconciliation is skipped (`pid: host` failed): the state files and the
-/// unit list are left untouched; only the state file and the log are read.
-fn unreconciled_task_detail(ctx: &Ctx, id: &str, after: Option<u64>) -> Response {
+struct TaskDetailView<'a> {
+    id: &'a str,
+    after: Option<u64>,
+    status: &'a str,
+    projected_status: Option<Status>,
+    state: Option<&'a TaskState>,
+    state_read_error: Value,
+    state_note: Value,
+    unit_query: Value,
+    include_waiting_gpu: bool,
+}
+
+fn build_task_detail_response(ctx: &Ctx, view: TaskDetailView<'_>) -> Response {
     let h = ctx.host.as_ref();
     let p = &ctx.paths;
-    let read = crate::task_state::read(h, p, id);
-    let (status, state_read_error, state) = match read {
-        store::JsonRead::Ok(state) => (state.status.as_str().to_string(), Value::Null, Some(state)),
-        store::JsonRead::Missing => {
-            // A trusted disk `Missing` is a real absence: this path lists the state directory
-            // directly, so the 404 stays.
-            return ApiError::new(StatusCode::NOT_FOUND, "not_found").into_response();
-        }
-        other => (
-            "UNKNOWN".to_string(),
-            json!(store::state_read_error_key(&other)),
-            None,
-        ),
-    };
-    let times = crate::tasks::project_task_times(state.as_ref().map(|s| s.status), state.as_ref());
-    let log = task_state::log_tail(h, p, id, after);
-    let log_json = json!({
-        "lines": log.lines,
-        "next": log.next,
-        "reset": log.reset,
-    });
-    let version_change = state.as_ref().map(version_change).unwrap_or(false);
-    let notice = state.as_ref().and_then(notice_json);
-    let body = json!({
-        "task_id": id,
-        "status": status,
-        "state_read_error": state_read_error,
-        "state_note": state.as_ref().and_then(|s| s.state_note.as_ref()).map(|n| json!(n)),
-        "recovery_material_kept": h.lstat(&p.task_dir(id)).is_ok(),
-        "released_by": state.as_ref().and_then(|s| s.released_by.as_ref()),
-        "released_at": state.as_ref().and_then(|s| s.released_at),
-        "phase": state.as_ref().and_then(|s| s.phase).map(|p| p.as_str()),
+    let state = view.state;
+    let times = crate::tasks::project_task_times(view.projected_status, state);
+    let log = task_state::log_tail(h, p, view.id, view.after);
+    let mut body = json!({
+        "task_id": view.id,
+        "status": view.status,
+        "state_read_error": view.state_read_error,
+        "state_note": view.state_note,
+        "recovery_material_kept": h.lstat(&p.task_dir(view.id)).is_ok(),
+        "released_by": state.and_then(|s| s.released_by.as_ref()),
+        "released_at": state.and_then(|s| s.released_at),
+        "phase": state.and_then(|s| s.phase).map(|p| p.as_str()),
         "created_at": opt_millis(times.created_at),
         "finished_at": opt_millis(times.finished_at),
         "interrupt_discovered_at": opt_millis(times.interrupt_discovered_at),
-        "plan": state.as_ref().and_then(|s| s.plan.as_ref().map(plan_json)),
-        "loaded_version_start": state.as_ref().and_then(|s| s.loaded_version_start.as_ref().map(reading_json_generic)),
-        "loaded_version_end": state.as_ref().and_then(|s| s.loaded_version_end.as_ref().map(reading_json_generic)),
-        "download": state.as_ref().and_then(|s| s.download.as_ref()).map(|d| json!(d)),
-        "replace": state.as_ref().map(|s| json!(s.replace)).unwrap_or(json!([])),
-        "checks": state.as_ref().map(|s| json!(s.checks)).unwrap_or(json!([])),
-        "restore": state.as_ref().and_then(|s| s.restore.as_ref()).map(|r| json!(r)),
-        "error": state.as_ref().and_then(|s| s.error.as_ref()).map(|e| json!({
+        "plan": state.and_then(|s| s.plan.as_ref()),
+        "loaded_version_start": state.and_then(|s| s.loaded_version_start.as_ref()),
+        "loaded_version_end": state.and_then(|s| s.loaded_version_end.as_ref()),
+        "download": state.and_then(|s| s.download.as_ref()),
+        "replace": state.map(|s| json!(s.replace)).unwrap_or_else(|| json!([])),
+        "checks": state.map(|s| json!(s.checks)).unwrap_or_else(|| json!([])),
+        "restore": state.and_then(|s| s.restore.as_ref()),
+        "error": state.and_then(|s| s.error.as_ref()).map(|e| json!({
             "code": e.code,
             "params": e.params,
             "command": e.command,
             "exit": e.exit,
             "raw": e.raw,
         })),
-        "gpu_users": state.as_ref().and_then(|s| s.gpu_users.as_ref()).map(|g| json!(g)),
-        "nvidia_smi_gpus": state.as_ref().and_then(|s| s.nvidia_smi_gpus.as_ref()).map(|g| json!(g)),
-        "gpu_settings": state.as_ref().and_then(|s| s.gpu_settings.as_ref()),
-        "version_change": version_change,
-        "notice": notice,
-        "log": log_json,
-        "unit_query": {"reason": startup_check_reason()},
+        "gpu_users": state.and_then(|s| s.gpu_users.as_ref()),
+        "nvidia_smi_gpus": state.and_then(|s| s.nvidia_smi_gpus.as_ref()),
+        "gpu_settings": state.and_then(|s| s.gpu_settings.as_ref()),
+        "version_change": state.map(version_change).unwrap_or(false),
+        "notice": state.and_then(notice_json),
+        "log": {
+            "lines": log.lines,
+            "next": log.next,
+            "reset": log.reset,
+        },
+        "unit_query": view.unit_query,
     });
+    if view.include_waiting_gpu
+        && view.status == "RUNNING"
+        && state.is_some_and(|s| s.waiting_gpu == Some(true))
+    {
+        body["waiting_gpu"] = json!(true);
+    }
     json_response(body)
+}
+
+/// task detail when reconciliation is skipped (`pid: host` failed): the state files and the
+/// unit list are left untouched; only the state file and the log are read.
+fn unreconciled_task_detail(ctx: &Ctx, id: &str, after: Option<u64>) -> Response {
+    let read = crate::task_state::read(ctx.host.as_ref(), &ctx.paths, id);
+    let (status, state_read_error, state) = match read {
+        store::JsonRead::Ok(state) => (state.status.as_str(), Value::Null, Some(state)),
+        store::JsonRead::Missing => {
+            // A trusted disk `Missing` is a real absence: this path lists the state directory
+            // directly, so the 404 stays.
+            return ApiError::new(StatusCode::NOT_FOUND, "not_found").into_response();
+        }
+        other => ("UNKNOWN", json!(store::state_read_error_key(&other)), None),
+    };
+    let state_note = json!(state.as_ref().and_then(|s| s.state_note.as_ref()));
+    build_task_detail_response(
+        ctx,
+        TaskDetailView {
+            id,
+            after,
+            status,
+            projected_status: state.as_ref().map(|s| s.status),
+            state: state.as_ref(),
+            state_read_error,
+            state_note,
+            unit_query: json!({"reason": startup_check_reason()}),
+            include_waiting_gpu: false,
+        },
+    )
 }
 
 /// Build the task detail body from one reconciled task.
@@ -406,66 +429,23 @@ fn task_detail_response(
     t: &crate::tasks::ReconciledTask,
     unit_query_error: Option<&crate::task_state::ReasonValue>,
 ) -> Response {
-    let h = ctx.host.as_ref();
-    let p = &ctx.paths;
-    let state = t.state.clone();
     let status = t.status_for_ui();
-    let times = crate::tasks::project_task_times(t.status, state.as_ref());
-    let version_change = state.as_ref().map(version_change).unwrap_or(false);
-    let notice = state.as_ref().and_then(notice_json);
-    let log = task_state::log_tail(h, p, id, after);
-    let log_json = json!({
-        "lines": log.lines,
-        "next": log.next,
-        "reset": log.reset,
-    });
-    let mut body = json!({
-        "task_id": id,
-        "status": status,
-        "state_read_error": t.state_read_error,
-        "state_note": t.state_note,
-        "recovery_material_kept": h.lstat(&p.task_dir(id)).is_ok(),
-        "released_by": state.as_ref().and_then(|s| s.released_by.as_ref()),
-        "released_at": state.as_ref().and_then(|s| s.released_at),
-        "phase": state.as_ref().and_then(|s| s.phase).map(|p| p.as_str()),
-        "created_at": opt_millis(times.created_at),
-        "finished_at": opt_millis(times.finished_at),
-        "interrupt_discovered_at": opt_millis(times.interrupt_discovered_at),
-        "plan": state.as_ref().and_then(|s| s.plan.as_ref().map(plan_json)),
-        "loaded_version_start": state.as_ref().and_then(|s| s.loaded_version_start.as_ref().map(reading_json_generic)),
-        "loaded_version_end": state.as_ref().and_then(|s| s.loaded_version_end.as_ref().map(reading_json_generic)),
-        "download": state.as_ref().and_then(|s| s.download.as_ref()).map(|d| json!(d)),
-        "replace": state.as_ref().map(|s| json!(s.replace)).unwrap_or(json!([])),
-        "checks": state.as_ref().map(|s| json!(s.checks)).unwrap_or(json!([])),
-        "restore": state.as_ref().and_then(|s| s.restore.as_ref()).map(|r| json!(r)),
-        "error": state.as_ref().and_then(|s| s.error.as_ref()).map(|e| json!({
-            "code": e.code,
-            "params": e.params,
-            "command": e.command,
-            "exit": e.exit,
-            "raw": e.raw,
-        })),
-        "gpu_users": state.as_ref().and_then(|s| s.gpu_users.as_ref()).map(|g| json!(g)),
-        "nvidia_smi_gpus": state.as_ref().and_then(|s| s.nvidia_smi_gpus.as_ref()).map(|g| json!(g)),
-        "gpu_settings": state.as_ref().and_then(|s| s.gpu_settings.as_ref()),
-        "version_change": version_change,
-        "notice": notice,
-        "log": log_json,
-        "unit_query": unit_query_error.map(|r| json!({
-            "reason": {"key": r.key, "params": r.params},
-        })),
-    });
-    if status == "RUNNING" && state.as_ref().is_some_and(|s| s.waiting_gpu == Some(true)) {
-        body["waiting_gpu"] = json!(true);
-    }
-    json_response(body)
-}
-
-fn reading_json_generic<T: serde::Serialize>(r: &crate::task_state::ReadingJson<T>) -> Value {
-    json!(r)
-}
-fn plan_json(plan: &crate::task_state::Plan) -> Value {
-    json!(plan)
+    build_task_detail_response(
+        ctx,
+        TaskDetailView {
+            id,
+            after,
+            status: &status,
+            projected_status: t.status,
+            state: t.state.as_ref(),
+            state_read_error: json!(t.state_read_error),
+            state_note: json!(t.state_note),
+            unit_query: json!(unit_query_error.map(|r| json!({
+                "reason": {"key": r.key, "params": r.params},
+            }))),
+            include_waiting_gpu: true,
+        },
+    )
 }
 
 /// version-change notice is computed at read time.

@@ -271,22 +271,6 @@ pub fn wait_until_gpu_idle(
     }
 }
 
-/// Human-readable readings for the `log.occupancy` line.
-pub fn module_readings(modules: &[ModuleLine]) -> String {
-    let loaded: Vec<&ModuleLine> = modules
-        .iter()
-        .filter(|m| m.name.starts_with("nvidia"))
-        .collect();
-    if loaded.is_empty() {
-        return "none".to_string();
-    }
-    loaded
-        .iter()
-        .map(|m| format!("{} {}/{}", m.name, m.refcount, m.deps.len()))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// Loaded driver modules in a legal unload order.
 pub fn unload_plan(modules: &[ModuleLine]) -> Vec<&'static str> {
     let loaded: BTreeSet<&str> = modules.iter().map(|m| m.name.as_str()).collect();

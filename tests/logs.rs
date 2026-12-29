@@ -7,7 +7,7 @@ use serde_json::json;
 use truenas_nvidia_driver_manager::codes::Event;
 use truenas_nvidia_driver_manager::log;
 
-const APPROVED: [(Event, &str); 39] = [
+const APPROVED: [(Event, &str); 45] = [
     (Event::Starting, "starting"),
     (Event::SettingUnknown, "setting_unknown"),
     (Event::SettingInvalid, "setting_invalid"),
@@ -47,6 +47,12 @@ const APPROVED: [(Event, &str); 39] = [
     (Event::AdmissionBlocked, "admission_blocked"),
     (Event::SshKeyAdded, "ssh_key_added"),
     (Event::SshKeyRemoved, "ssh_key_removed"),
+    (Event::GpuPolicySaved, "gpu_policy_saved"),
+    (Event::GpuPolicyApplied, "gpu_policy_applied"),
+    (Event::GpuPolicyApplyFailed, "gpu_policy_apply_failed"),
+    (Event::GpuPolicyReset, "gpu_policy_reset"),
+    (Event::GpuPolicyUnreadable, "gpu_policy_unreadable"),
+    (Event::GpuPolicySkipped, "gpu_policy_skipped"),
 ];
 
 #[test]
@@ -91,7 +97,13 @@ fn event_wire_names_match_the_required_table() {
             | Event::SshLoginFailed
             | Event::AdmissionBlocked
             | Event::SshKeyAdded
-            | Event::SshKeyRemoved => {}
+            | Event::SshKeyRemoved
+            | Event::GpuPolicySaved
+            | Event::GpuPolicyApplied
+            | Event::GpuPolicyApplyFailed
+            | Event::GpuPolicyReset
+            | Event::GpuPolicyUnreadable
+            | Event::GpuPolicySkipped => {}
         }
         assert_eq!(event.as_str(), name);
     }

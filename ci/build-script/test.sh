@@ -10,9 +10,9 @@
 #   NVM_BUILD_ENV_PLATFORM  Target platform, default linux/amd64.
 set -Eeuo pipefail
 
-IMAGE_REF="${NVM_BUILD_ENV_IMAGE:-debian@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f}"
-IMAGE_ID_EXPECTED="sha256:567e3c17b188e21cd42aa5e1c55e16d8270f880ed8ea321dbd40f993467efc4c"
-IMAGE_ID_INDEX="sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
+IMAGE_REF="${NVM_BUILD_ENV_IMAGE:-debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979}"
+IMAGE_ID_EXPECTED="sha256:f1952adcbdce8c2687d152ce5685ae0e541bdbd73963e8a255f8f629ebf71b23"
+IMAGE_ID_INDEX="sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979"
 PLATFORM="${NVM_BUILD_ENV_PLATFORM:-linux/amd64}"
 KIT="${NVM_BUILD_KIT:-}"
 KERNEL="$(uname -r)"
@@ -22,6 +22,7 @@ MANIFEST="${REPO_ROOT}/src/build_kit/packages.tsv"
 
 # Fail-closed input and archive checks also run on hosts without Docker.
 bash "${SCRIPT_DIR}/community-test.sh"
+bash "${SCRIPT_DIR}/nvreg-test.sh"
 
 # Fixture archive creation requires GNU tar, available as gtar on macOS.
 TAR_BIN=tar
@@ -338,9 +339,15 @@ LAST_RC=0
 LAST_LOG=""
 BUILD_RUNS=0
 
-run_build() { # run_build <variant> [module-type] [gcc-major] [failure-mode] [community-marker] [unlock]
-    local variant="$1" mtype="${2:-}" gcc="${3:-12}" failure_mode="${4:-}" marker="${5:-}" unlock="${6:-}"
+run_build() { # run_build <variant> [module-type] [gcc-major] [failure-mode] [community-marker] [unlock] [nvreg]
+    local variant="$1" mtype="${2:-}" gcc="${3:-12}" failure_mode="${4:-}" marker="${5:-}" unlock="${6:-}" nvreg="${7:-}"
     cp "${BIN}/${variant}.run" "${IN}/driver.run"
+    if [ "${failure_mode}" = missing-nvreg ]; then
+        rm -f "${IN}/nvm-nvreg.conf"
+        docker run --rm --platform "${PLATFORM}" --entrypoint /bin/sh \
+            --mount "type=volume,src=${IN_VOL},dst=/in" "${BUILD_IMAGE}" \
+            -c 'rm -f /in/nvm-nvreg.conf'
+    fi
     seed_inputs
 
     local name image="${HELPER_IMAGE}" script=/in/build-driver.sh
@@ -374,6 +381,9 @@ run_build() { # run_build <variant> [module-type] [gcc-major] [failure-mode] [co
     fi
     if [ "${failure_mode}" = fail-unlock-module ]; then
         env_args+=(-e FAKE_UNLOCK_MAKE_FAIL=1)
+    fi
+    if [ -n "${nvreg}" ]; then
+        env_args+=(-e NVM_NVREG_CONF=1)
     fi
 
     name="$(docker create --cap-drop ALL --platform "${PLATFORM}" --pull never --network none \
@@ -774,6 +784,51 @@ if copy_out /out/nvidia.raw "${WORK}/unlock-install-fail.raw"; then
     fail "unlock install failure: nvidia.raw must not be produced"
 else
     pass "unlock install failure: nvidia.raw was not produced"
+fi
+
+echo "== nvreg module parameters =="
+NVREG_CONF="${WORK}/nvm-nvreg.expected"
+printf '%s\n' \
+    '# Written by truenas-nvidia-driver-manager: NVreg module parameters' \
+    'options nvidia NVreg_EnableResizableBar=1 NVreg_DynamicPowerManagement=2' > "${NVREG_CONF}"
+cp "${NVREG_CONF}" "${IN}/nvm-nvreg.conf"
+
+run_build 555 "" 12 "" "" "" nvreg
+check "nvreg: exit code 0" test "${LAST_RC}" -eq 0
+check "nvreg: no NVM:FAIL" bash -c "! grep -q '^NVM:FAIL:' '${LAST_LOG}'"
+check "nvreg: nvreg_install runs between install and depmod" bash -c "
+    steps=\"\$(grep '^NVM:STEP:' '${LAST_LOG}' | tr '\n' ' ')\"
+    case \"\${steps}\" in
+        *install\ *nvreg_install\ *depmod\ *capture\ *) exit 0 ;;
+        *) echo \"\${steps}\" >&2; exit 1 ;;
+    esac"
+copy_out /out/nvidia.raw "${WORK}/nvidia.raw"
+seed_artifact nvidia.raw
+check "nvreg: artifact includes usr/lib/modprobe.d/nvm-nvreg.conf" \
+    artifact_has "usr/lib/modprobe.d/nvm-nvreg.conf"
+check "nvreg: artifact excludes /etc/modprobe.d/nvidia.conf" \
+    artifact_lacks "etc/modprobe.d/nvidia.conf"
+artifact_cat usr/lib/modprobe.d/nvm-nvreg.conf > "${WORK}/nvm-nvreg.actual"
+check "nvreg: conf bytes match staged input" cmp -s "${NVREG_CONF}" "${WORK}/nvm-nvreg.actual"
+
+# Default build (NVM_NVREG_CONF unset) omits nvm-nvreg.conf even if staged in /in.
+run_build 555
+check "no nvreg: exit code 0" test "${LAST_RC}" -eq 0
+check "no nvreg: no nvreg_install step" bash -c "! grep -q '^NVM:STEP:nvreg_install$' '${LAST_LOG}'"
+copy_out /out/nvidia.raw "${WORK}/nvidia.raw"
+seed_artifact nvidia.raw
+check "no nvreg: artifact omits usr/lib/modprobe.d/nvm-nvreg.conf" \
+    artifact_lacks "usr/lib/modprobe.d/nvm-nvreg.conf"
+
+# Missing staged /in/nvm-nvreg.conf fails closed with nvreg_install_failed.
+run_build 555 "" 12 missing-nvreg "" "" nvreg
+check "missing nvreg conf: exit code 1" test "${LAST_RC}" -eq 1
+check "missing nvreg conf: reason nvreg_install_failed" log_has "NVM:FAIL:nvreg_install_failed"
+check "missing nvreg conf: stopped before depmod" bash -c "! grep -q '^NVM:STEP:depmod$' '${LAST_LOG}'"
+if copy_out /out/nvidia.raw "${WORK}/nvreg-fail.raw"; then
+    fail "missing nvreg conf: nvidia.raw must not be produced"
+else
+    pass "missing nvreg conf: nvidia.raw was not produced"
 fi
 
 finish_tests "build script tests: ${FAILURES} assertion(s) failed" \

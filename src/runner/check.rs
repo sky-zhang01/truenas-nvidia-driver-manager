@@ -5,7 +5,6 @@ use serde_json::json;
 use crate::codes::*;
 use crate::facts::{self, Reading};
 use crate::gpu_unlock::resolve;
-use crate::host::Exit;
 use crate::host::{At, Cmd};
 use crate::runner::RunCtx;
 use crate::task_state::{CheckRecord, LoadOrderRecord, Pass, ReadingJson, ReasonValue};
@@ -29,8 +28,8 @@ fn sysext_status(ctx: &RunCtx) -> (Reading<facts::SysextUsr>, Option<ReasonValue
     let cmd = facts::sysext_status_cmd(HOST_CMD_TIMEOUT);
     let out = ctx.cmd(&cmd);
     if !out.exit.ok() {
-        let reason = command_reason(HOST_CMD_TIMEOUT, &out);
-        return (Reading::Unknown(reason_key(&reason)), Some(reason));
+        let (key, params) = out.exit.reason_parts(HOST_CMD_TIMEOUT);
+        return (Reading::Unknown(key), Some(ReasonValue::new(key, params)));
     }
     let reading = match facts::parse_sysext_status(&out.stdout_text()) {
         Ok(status) => Reading::Value(status),
@@ -64,8 +63,8 @@ pub fn nvidia_smi_version(ctx: &RunCtx) -> (Reading<String>, Option<ReasonValue>
     let cmd = facts::nvidia_smi_version_cmd(HOST_CMD_TIMEOUT);
     let out = ctx.cmd(&cmd);
     if !out.exit.ok() {
-        let reason = command_reason(HOST_CMD_TIMEOUT, &out);
-        return (Reading::Unknown(reason_key(&reason)), Some(reason));
+        let (key, params) = out.exit.reason_parts(HOST_CMD_TIMEOUT);
+        return (Reading::Unknown(key), Some(ReasonValue::new(key, params)));
     }
     let reading = match facts::parse_smi_versions(&out.stdout_text()) {
         Some(v) => Reading::Value(v),
@@ -123,21 +122,7 @@ fn parse_smi_gpus(text: &str) -> Option<Vec<crate::task_state::ObservedGpu>> {
 
 /// The command-failure reason of as a stored `{key, params}` value.
 fn command_reason(timeout: std::time::Duration, out: &crate::host::Output) -> ReasonValue {
-    match out.exit {
-        Exit::TimedOut => ReasonValue::new(REASON_TIMED_OUT, json!({"seconds": timeout.as_secs()})),
-        Exit::SpawnFailed => ReasonValue::new(REASON_SPAWN_FAILED, json!({})),
-        Exit::Code(code) => ReasonValue::new(REASON_EXIT_STATUS, json!({"code": code})),
-        Exit::Signal(signal) => ReasonValue::new(REASON_SIGNAL, json!({"signal": signal})),
-    }
-}
-
-fn reason_key(reason: &ReasonValue) -> &'static str {
-    // The key is one of the compiled-in constants, so the lookup is safe.
-    crate::task_state::GENERAL_REASON_KEYS
-        .iter()
-        .find(|k| **k == reason.key.as_str())
-        .copied()
-        .unwrap_or(REASON_IO_ERROR)
+    out.exit.reason_value(timeout)
 }
 
 /// the version in `/proc/driver/nvidia/version`.
@@ -151,21 +136,9 @@ pub fn proc_version(ctx: &RunCtx) -> Reading<String> {
     }
 }
 
-fn reading_json(reading: &Reading<String>, reason: &Option<ReasonValue>) -> ReadingJson<String> {
+fn reading_json<T: Clone>(reading: &Reading<T>, reason: &Option<ReasonValue>) -> ReadingJson<T> {
     match reading {
         Reading::Value(v) => ReadingJson::value(v.clone()),
-        Reading::Unknown(r) => match reason {
-            Some(reason) => ReadingJson::Unknown {
-                unknown: reason.clone(),
-            },
-            None => ReadingJson::unknown(r),
-        },
-    }
-}
-
-fn since_json(reading: &Reading<u64>, reason: &Option<ReasonValue>) -> ReadingJson<u64> {
-    match reading {
-        Reading::Value(v) => ReadingJson::value(*v),
         Reading::Unknown(r) => match reason {
             Some(reason) => ReadingJson::Unknown {
                 unknown: reason.clone(),
@@ -233,17 +206,30 @@ pub fn check(
     let version_ok = smi.value().map(|v| v == expected).unwrap_or(false)
         && proc.value().map(|v| v == expected).unwrap_or(false);
     let order = unlock_rule.then(|| load_order(ctx));
+    let nvreg = if pass == Pass::Update {
+        ctx.state
+            .plan
+            .as_ref()
+            .filter(|plan| !plan.nvreg.is_empty())
+            .map(|plan| crate::nvreg::verify_proc_params(ctx, &plan.nvreg))
+    } else {
+        None
+    };
     let record = CheckRecord {
         pass,
-        since_before: since_json(&since_before, &since_before_reason),
-        since_after: since_json(&since_after, &since_after_reason),
+        since_before: reading_json(&since_before, &since_before_reason),
+        since_after: reading_json(&since_after, &since_after_reason),
         refresh_ok,
         nvidia_smi: reading_json(&smi, &smi_reason),
         proc_version: reading_json(&proc, &None),
         expected: expected.to_string(),
         version_ok,
-        passed: refresh_ok && version_ok && order.as_ref().is_none_or(|o| o.vfio_pci_first),
+        passed: refresh_ok
+            && version_ok
+            && order.as_ref().is_none_or(|o| o.vfio_pci_first)
+            && nvreg.as_ref().is_none_or(|n| n.ok),
         load_order: order,
+        nvreg,
     };
     // One line per check item, each carrying the readings its `check.reason` sentence needs.
     // The `pass` is visible from the surrounding lines and is not part of either line.
@@ -266,6 +252,16 @@ pub fn check(
             "expected": record.expected.clone(),
         }),
     );
+    if let Some(ref nvreg) = record.nvreg {
+        ctx.log(
+            LogKey::CheckItem,
+            json!({
+                "check_item": "nvreg",
+                "passed": nvreg.ok,
+                "items": nvreg.items.clone(),
+            }),
+        );
+    }
     record
 }
 
@@ -275,12 +271,12 @@ mod tests {
 
     #[test]
     fn since_json_shapes() {
-        let v = since_json(&Reading::Value(5), &None);
+        let v = reading_json(&Reading::Value(5u64), &None);
         assert!(matches!(v, ReadingJson::Value { .. }));
-        let v = since_json(&Reading::Unknown(REASON_IO_ERROR), &None);
+        let v = reading_json(&Reading::Unknown::<u64>(REASON_IO_ERROR), &None);
         assert!(matches!(v, ReadingJson::Unknown { .. }));
-        let v = since_json(
-            &Reading::Unknown(REASON_TIMED_OUT),
+        let v = reading_json(
+            &Reading::Unknown::<u64>(REASON_TIMED_OUT),
             &Some(ReasonValue::new(REASON_TIMED_OUT, json!({"seconds": 180}))),
         );
         assert!(matches!(v, ReadingJson::Unknown { .. }));

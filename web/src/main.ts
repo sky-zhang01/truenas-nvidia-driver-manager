@@ -1,4 +1,5 @@
-import { ApiError, clearToken, getHome, getLogin, postLogout, type HomeGpuDevice, type HomeResponse, type LoginInfo, type SetupProblem } from "./api.js";
+import { ApiError, clearToken, getHome, getLogin, postLogout, type HomeResponse, type LoginInfo, type SetupProblem } from "./api.js";
+import { gpuLine } from "./rules.js";
 import { brandLockup } from "./brand.js";
 import { HomeRead } from "./home-read.js";
 import { el, clear, expandText, renderNotice, apiErrorNotice, type Params } from "./dom.js";
@@ -18,6 +19,7 @@ import { renderPassword } from "./views/password.js";
 import { renderHome } from "./views/home.js";
 import { renderUpdate } from "./views/update.js";
 import { renderDrivers } from "./views/drivers.js";
+import { renderGpuPolicy } from "./views/gpu-policy.js";
 import { renderTask, renderTasks } from "./views/tasks.js";
 import { closeAllDialogs, setPageTitle } from "./dialog.js";
 
@@ -334,6 +336,7 @@ const NAV_ICON_PATHS: Record<string, string[]> = {
   "#/home": ["M4 5h16v6H4z", "M4 13h16v6H4z", "M7 8h0.01", "M7 16h0.01"],
   "#/update": ["M12 3v11", "M7 9l5 5 5-5", "M4 21h16"],
   "#/drivers": ["M4 4h16v5H4z", "M6 9v9a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9", "M10 13h4"],
+  "#/gpu-policy": ["M4 7h6", "M14 7h6", "M10 4v6", "M4 17h10", "M18 17h2", "M14 14v6"],
   "#/tasks": ["M9 4h6v3H9z", "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2", "M9 14l2 2 4-4"],
 };
 
@@ -369,14 +372,7 @@ function applyNavTaskState(active: TaskStateKind): void {
   }
 }
 
-function gpuLine(device: HomeGpuDevice, lang: App["lang"]): string {
-  const name = device.name
-    ? device.name
-    : expandText("home.gpus.unlisted", { device: device.device }, lang);
-  const meta = expandText("home.gpus.meta", { address: device.address, device: device.device }, lang);
-  const pass = device.passthrough ? ` · ${expandText("home.gpus.passthrough", {}, lang)}` : "";
-  return `${name} · ${meta}${pass}`;
-}
+
 
 function paintHeaderGpu(home: HomeResponse, lang: App["lang"], slot?: HTMLElement | null): void {
   const target = slot ?? document.getElementById("header-gpu");
@@ -416,6 +412,7 @@ function header(app: App): HTMLElement {
     ["#/home", "nav.home"],
     ["#/update", "nav.update"],
     ["#/drivers", "nav.drivers"],
+    ["#/gpu-policy", "nav.gpu_policy"],
     ["#/tasks", "nav.tasks"],
   ];
   const current = routeParts(app.route).name;
@@ -616,6 +613,9 @@ function renderShell(app: App): void {
       break;
     case "drivers":
       renderDrivers(app, main);
+      break;
+    case "gpu-policy":
+      renderGpuPolicy(app, main);
       break;
     case "tasks":
       if (param !== undefined && param !== "") renderTask(app, main, param);

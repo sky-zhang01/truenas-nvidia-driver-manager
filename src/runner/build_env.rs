@@ -219,6 +219,43 @@ pub fn write_build_script(ctx: &RunCtx) -> Result<(), BuildFailure> {
     })
 }
 
+/// Stage `/in/nvm-nvreg.conf` when the plan configures whitelisted `NVreg_*` parameters.
+pub fn write_nvreg_conf(ctx: &RunCtx) -> Result<(), BuildFailure> {
+    let Some(params) = ctx
+        .state
+        .plan
+        .as_ref()
+        .map(|plan| &plan.nvreg)
+        .filter(|params| !params.is_empty())
+    else {
+        return Ok(());
+    };
+    let in_dir = ctx.task_dir().join("in");
+    ctx.host.create_dir(&in_dir, 0o755).map_err(|error| {
+        BuildFailure::new(
+            ErrorCode::BuildFailed,
+            BUILD_DOCKER_RUN_FAILED,
+            json!({}),
+            Some(format!("cannot create {}: {error}", in_dir.display())),
+        )
+    })?;
+    let conf = crate::nvreg::conf_file(params);
+    store::write_atomic(
+        ctx.host.as_ref(),
+        &in_dir.join(crate::nvreg::CONF_FILE_NAME),
+        conf.as_bytes(),
+        0o644,
+    )
+    .map_err(|error| {
+        BuildFailure::new(
+            ErrorCode::BuildFailed,
+            BUILD_DOCKER_RUN_FAILED,
+            json!({}),
+            Some(format!("cannot write the NVreg config: {error}")),
+        )
+    })
+}
+
 // ---- Image preparation -----------------------------------------------------
 
 /// Make sure the pinned image is on the host: look it up by the pinned
@@ -605,7 +642,10 @@ fn stage_from_cache(ctx: &RunCtx, cache: &Path, target: &Path, package: &KitPack
     let Some(source) = direct_child(cache, &package.filename) else {
         return false;
     };
-    if !package_matches(ctx, &source, package) {
+    let Ok(meta) = ctx.host.lstat(&source) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != package.bytes {
         return false;
     }
     match store_verified_copy(ctx, &source, target, package) {

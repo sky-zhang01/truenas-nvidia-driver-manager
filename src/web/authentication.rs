@@ -64,17 +64,20 @@ fn prepare_login_status(ctx: &Ctx, session: &SessionOpt) -> PreparedLoginStatus 
         problems.push(problem);
     }
     let _guard = ctx.auth.credentials_lock.blocking_lock();
-    let credentials = ctx.auth.load_state(h, &ctx.paths, &ctx.settings);
+    let (credentials, ssh_enabled) =
+        match ctx
+            .auth
+            .load_credentials(h, &ctx.paths, Some(&ctx.settings))
+        {
+            Ok(creds) => (CredentialState::Ok, !creds.ssh_keys.is_empty()),
+            Err(state) => (state, false),
+        };
     if let Some(issued) = ctx
         .auth
-        .ensure_setup_code(h, &ctx.paths, &ctx.settings, "reset")
+        .ensure_setup_code_for_state(h, &credentials, "reset")
     {
         issued.log();
     }
-    // login status always carries the real `ssh_enabled`: true only when the credentials file
-    // reads back valid and holds at least one registered key. It is read under the lock, with
-    // the credentials it belongs to.
-    let ssh_enabled = credentials.is_ok() && ctx.auth.ssh_key_count(h, &ctx.paths) > 0;
     PreparedLoginStatus {
         credentials,
         link_missing,
@@ -112,14 +115,7 @@ fn login_status_response(
         json!(show_reset_help(ctx, &prepared.credentials)),
     );
     body.insert("ssh_enabled".into(), json!(prepared.ssh_enabled));
-    let body = Value::Object(body);
-    let mut response = Response::new(Body::from(body.to_string()));
-    *response.status_mut() = StatusCode::OK;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    response
+    json_response(Value::Object(body))
 }
 
 #[derive(serde::Deserialize)]
@@ -205,41 +201,43 @@ pub(super) async fn password_login(
     JsonBody(req): JsonBody<LoginRequest>,
 ) -> Response {
     let ctx2 = ctx.clone();
-    let credentials = tokio::task::spawn_blocking(move || {
+    let loaded = tokio::task::spawn_blocking(move || {
         let _guard = ctx2.auth.credentials_lock.blocking_lock();
         ctx2.auth
-            .load_state(ctx2.host.as_ref(), &ctx2.paths, &ctx2.settings)
+            .load_credentials(ctx2.host.as_ref(), &ctx2.paths, Some(&ctx2.settings))
     })
     .await
-    .unwrap_or(CredentialState::Unreadable(
+    .unwrap_or(Err(CredentialState::Unreadable(
         auth::UnreadableReason::FileUnreadable,
-    ));
-    if !credentials.is_ok() {
-        let response = match &credentials {
-            CredentialState::SetupRequired => {
-                ApiError::new(StatusCode::CONFLICT, "login.setup_required").into_response()
-            }
-            CredentialState::Unsaved(_) => ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "login.credentials_unsaved",
-            )
-            .params(json!({"reason": state_json_reason(&credentials)}))
-            .into_response(),
-            _ => ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "login.credentials_unusable",
-            )
-            .params(json!({"state": credentials_state_json(&credentials)}))
-            .into_response(),
-        };
-        return with_common_headers(response);
-    }
+    )));
+    let credentials = match loaded {
+        Ok(credentials) => credentials,
+        Err(state) => {
+            let response = match &state {
+                CredentialState::SetupRequired => {
+                    ApiError::new(StatusCode::CONFLICT, "login.setup_required").into_response()
+                }
+                CredentialState::Unsaved(_) => ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "login.credentials_unsaved",
+                )
+                .params(json!({"reason": state_json_reason(&state)}))
+                .into_response(),
+                _ => ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "login.credentials_unusable",
+                )
+                .params(json!({"state": credentials_state_json(&state)}))
+                .into_response(),
+            };
+            return with_common_headers(response);
+        }
+    };
     let outcome = ctx
         .auth
-        .login(
+        .login_with_credentials(
             ctx.host.clone(),
-            ctx.paths.clone(),
-            ctx.settings.clone(),
+            credentials,
             req.username.clone(),
             req.password.clone(),
         )
@@ -252,13 +250,7 @@ fn password_login_response(outcome: auth::LoginOutcome) -> Response {
     match outcome {
         auth::LoginOutcome::Ok { cookie, token } => {
             crate::log::info(Event::LoginSucceeded, &[]);
-            let body = json!({"token": token});
-            let mut response = Response::new(Body::from(body.to_string()));
-            *response.status_mut() = StatusCode::OK;
-            response.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
+            let mut response = json_response(json!({"token": token}));
             if let Ok(value) = HeaderValue::from_str(&auth::session_set_cookie(&cookie)) {
                 response.headers_mut().insert(header::SET_COOKIE, value);
             }
@@ -594,14 +586,10 @@ fn ssh_key_write(ctx: &Arc<Ctx>, headers: &HeaderMap, change: KeyChange) -> Resp
     // The middleware check may have passed before this request queued on the lock; a
     // concurrent revoke rotated the `session_key` meanwhile, so a stale session must be
     // refused here rather than write or re-mint anything.
-    if ctx
-        .auth
-        .check_session_at(ctx.host.as_ref(), &ctx.paths, headers)
-        .is_err()
-    {
-        return ApiError::new(StatusCode::UNAUTHORIZED, "auth.required").into_response();
-    }
-    let Ok(mut credentials) = ctx.auth.snapshot_credentials(ctx.host.as_ref(), &ctx.paths) else {
+    let Ok((_, mut credentials)) =
+        ctx.auth
+            .check_session_with_credentials(ctx.host.as_ref(), &ctx.paths, headers)
+    else {
         return ApiError::new(StatusCode::UNAUTHORIZED, "auth.required").into_response();
     };
     match change {

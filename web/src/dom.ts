@@ -105,12 +105,27 @@ export function paramText(value: unknown, lang: Lang): string {
   return UNKNOWN;
 }
 
+const PLAIN_TEXT_SPECIAL = /[|\n`*[{]/;
+
 export function expandText(
   key: string,
   params: Params,
   lang: Lang,
   variant?: string,
 ): string {
+  if (key !== "code.explanation") {
+    let hasParams = false;
+    for (const _ in params) {
+      hasParams = true;
+      break;
+    }
+    if (!hasParams) {
+      const msg = message(resolveKey(key, variant)) ?? message(key);
+      if (msg && !PLAIN_TEXT_SPECIAL.test(msg[lang])) {
+        return msg[lang];
+      }
+    }
+  }
   return expand(key, params, lang, variant)
     .segments.map((s) => s.nodes.map((n) => n.text).join(""))
     .join(" ");

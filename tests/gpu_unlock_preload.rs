@@ -52,6 +52,7 @@ fn put_row(host: &FakeHost, row_id: &str, kind: RowKind, version: &str, bytes: &
         } else {
             Vec::new()
         },
+        nvreg: Default::default(),
     };
     let image = row.join("nvidia.raw");
     host.put_file(image.to_str().unwrap(), bytes.to_vec());

@@ -15,6 +15,7 @@ pub mod gpu_unlock;
 pub mod gpu_users;
 pub mod host;
 pub mod log;
+pub mod nvreg;
 pub mod plan;
 pub mod runner;
 pub mod settings;

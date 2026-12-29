@@ -196,19 +196,7 @@ fn command_reason_value(
     exit: Exit,
     timeout: std::time::Duration,
 ) -> crate::task_state::ReasonValue {
-    match exit {
-        Exit::TimedOut => crate::task_state::ReasonValue::new(
-            REASON_TIMED_OUT,
-            json!({"seconds": timeout.as_secs()}),
-        ),
-        Exit::SpawnFailed => crate::task_state::ReasonValue::new(REASON_SPAWN_FAILED, json!({})),
-        Exit::Code(code) => {
-            crate::task_state::ReasonValue::new(REASON_EXIT_STATUS, json!({"code": code}))
-        }
-        Exit::Signal(signal) => {
-            crate::task_state::ReasonValue::new(REASON_SIGNAL, json!({"signal": signal}))
-        }
-    }
+    exit.reason_value(timeout)
 }
 
 /// Every container name the daemon reports, from a complete exact listing.
@@ -530,6 +518,138 @@ pub fn reconcile_managed(h: &dyn Host, p: &Paths) -> Reconciled {
 
 fn unreadable(key: &'static str) -> Reconciled {
     Reconciled::unreadable(crate::task_state::ReasonValue::new(key, json!({})))
+}
+
+fn state_read_reason_key(err_key: &'static str) -> &'static str {
+    match err_key {
+        "missing" => "state_read_error.reason.missing",
+        "incomplete" => "state_read_error.reason.incomplete",
+        "invalid" => "state_read_error.reason.invalid",
+        "permission_denied" => "state_read_error.reason.permission_denied",
+        _ => "state_read_error.reason.io_error",
+    }
+}
+
+/// Pure read-only check for whether any host task is active or undetermined.
+///
+/// Reads systemd units/jobs, state directory entries, task state files, and task directories
+/// strictly read-only. Treats any `Status::Running`, missing/unreadable/incomplete state,
+/// unexplained state material, or inventory error as non-idle, and NEVER rewrites state files,
+/// unmounts writable views, removes temporary files, or calls `zfs set`.
+pub fn active_state_readonly(h: &dyn Host, p: &Paths) -> ActiveState {
+    let inv = inventory(h);
+    if !inv.running.is_empty() {
+        let mut ids: Vec<String> = inv.running.into_iter().collect();
+        ids.sort();
+        return ActiveState::Running { task_ids: ids };
+    }
+
+    let state_entries = match h.read_dir(&p.state_dir()) {
+        Ok(names) => Ok(names),
+        Err(e) => Err(if e.kind() == std::io::ErrorKind::PermissionDenied {
+            REASON_PERMISSION_DENIED
+        } else {
+            REASON_IO_ERROR
+        }),
+    };
+
+    let mut state_ids: BTreeSet<String> = BTreeSet::new();
+    let mut protected_ids: BTreeSet<String> = BTreeSet::new();
+    let mut unexplained: Vec<String> = Vec::new();
+    let mut running_ids: Vec<String> = Vec::new();
+    let mut first_state_err: Option<&'static str> = None;
+
+    if let Ok(names) = &state_entries {
+        for name in names {
+            let text = name.to_string_lossy().into_owned();
+            match classify_state_entry(&text) {
+                StateEntry::Main(id) => {
+                    state_ids.insert(id);
+                }
+                StateEntry::Recovery(id) | StateEntry::Unreadable(id) => {
+                    protected_ids.insert(id);
+                }
+                StateEntry::Ignored => {}
+                StateEntry::Unknown => unexplained.push(text),
+            }
+        }
+        for id in &state_ids {
+            match store::read_json_recovering::<TaskState>(h, &p.state(id)) {
+                JsonRead::Ok(state) if state.task_id == *id => {
+                    if state.status == Status::Running {
+                        running_ids.push(id.clone());
+                    }
+                }
+                JsonRead::Ok(_) => {
+                    first_state_err.get_or_insert("invalid");
+                }
+                other => {
+                    first_state_err
+                        .get_or_insert(store::state_read_error_key(&other).unwrap_or("io_error"));
+                }
+            }
+        }
+    }
+
+    if !running_ids.is_empty() {
+        return ActiveState::Running {
+            task_ids: running_ids,
+        };
+    }
+    if let Some(reason) = inv.error {
+        return ActiveState::Unreadable { reason };
+    }
+    if let Err(err) = state_entries {
+        return ActiveState::Unreadable {
+            reason: crate::task_state::ReasonValue::new(err, json!({})),
+        };
+    }
+    if !unexplained.is_empty() {
+        unexplained.sort();
+        return ActiveState::Unreadable {
+            reason: crate::task_state::ReasonValue::new(
+                crate::codes::DRAIN_STATE_SCAN_FAILED,
+                json!({"name": unexplained[0]}),
+            ),
+        };
+    }
+    if let Some(err_key) = first_state_err {
+        return ActiveState::Unreadable {
+            reason: crate::task_state::ReasonValue::new(state_read_reason_key(err_key), json!({})),
+        };
+    }
+    if protected_ids.iter().any(|id| !state_ids.contains(id)) {
+        return ActiveState::Unreadable {
+            reason: crate::task_state::ReasonValue::new(
+                "state_read_error.reason.missing",
+                json!({}),
+            ),
+        };
+    }
+    match list_task_dirs(h, p) {
+        Err(err) => ActiveState::Unreadable {
+            reason: crate::task_state::ReasonValue::new(
+                if err == REASON_PERMISSION_DENIED {
+                    REASON_PERMISSION_DENIED
+                } else {
+                    REASON_IO_ERROR
+                },
+                json!({}),
+            ),
+        },
+        Ok(dirs) => {
+            if dirs.iter().any(|id| !state_ids.contains(id)) {
+                ActiveState::Unreadable {
+                    reason: crate::task_state::ReasonValue::new(
+                        "state_read_error.reason.missing",
+                        json!({}),
+                    ),
+                }
+            } else {
+                ActiveState::None
+            }
+        }
+    }
 }
 
 /// The complete pre-inventory of one reconciliation attempt: the unit list
@@ -1209,12 +1329,7 @@ fn step_failed_io(step: CleanupStep, e: std::io::Error) -> StepResult {
 /// `null`.
 fn step_failed_cmd(step: CleanupStep, out: &Output, timeout: std::time::Duration) -> StepResult {
     let text = out.stderr_text();
-    let (key, params) = match out.exit {
-        Exit::TimedOut => (REASON_TIMED_OUT, json!({"seconds": timeout.as_secs()})),
-        Exit::SpawnFailed => (REASON_SPAWN_FAILED, json!({})),
-        Exit::Code(code) => (REASON_EXIT_STATUS, json!({"code": code})),
-        Exit::Signal(signal) => (REASON_SIGNAL, json!({"signal": signal})),
-    };
+    let (key, params) = out.exit.reason_parts(timeout);
     StepResult {
         step,
         ok: false,
@@ -1252,6 +1367,22 @@ fn step_failed(step: CleanupStep, e: impl ToString) -> StepResult {
 /// is not settled can be reset on the host and still keep every recovery entry.
 /// Every step is idempotent: a second run on an already reset host passes.
 pub fn restore_host(h: &dyn Host, rootfs: Option<&crate::task_state::Rootfs>) -> Vec<StepResult> {
+    let _rootfs_lock = match crate::host::acquire_cooperative_lock(
+        h,
+        std::path::Path::new(ROOTFS_PROTECTION_LOCK_PATH),
+        ROOTFS_PROTECTION_LOCK_WAIT,
+        None,
+    ) {
+        Ok(lock) => lock,
+        Err(msg) => {
+            let step = if rootfs.is_some() {
+                CleanupStep::RestoreReadonly
+            } else {
+                CleanupStep::UnmountWritableMount
+            };
+            return vec![step_failed(step, msg)];
+        }
+    };
     let mut out = Vec::new();
     restore_writable_mount(h, rootfs, &mut out);
     if let Some(rootfs) = rootfs {
@@ -1845,32 +1976,6 @@ fn cleanup_build_container(h: &dyn Host, id: &str, out: &mut Vec<StepResult>) ->
     keep_task_dir
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn list_units_parses_only_our_units() {
-        let s = "nvm-task-20260928T101530Z-3f9a0c12.service loaded active running x\n\
-                 nvm-task-bad.service loaded active running x\n\
-                 other.service loaded active running x\n\
-                 nvm-verify-true.service loaded inactive dead x\n";
-        let rows = parse_list_units(s);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].task_id, "20260928T101530Z-3f9a0c12");
-        assert!(!unit_stopped(&rows[0]));
-    }
-
-    #[test]
-    fn show_parsing() {
-        let props = parse_show(
-            "LoadState=not-found\nActiveState=inactive\nSubState=dead\nResult=success\nExecMainStatus=0\n",
-        );
-        assert_eq!(props.get("LoadState").unwrap(), "not-found");
-        assert_eq!(props.get("ExecMainStatus").unwrap(), "0");
-    }
-}
-
 /// What one entry of the state directory is. A name this program cannot
 /// explain is a leftover that must block a cleanup; it is never deleted.
 enum StateEntry {
@@ -2037,6 +2142,17 @@ pub fn resolve_responsibilities(
     material: &BTreeSet<String>,
     containers: &BTreeSet<String>,
 ) -> RecoveryUnion {
+    resolve_responsibilities_with(h, p, candidates, material, containers, false)
+}
+
+fn resolve_responsibilities_with(
+    h: &dyn Host,
+    p: &Paths,
+    candidates: &BTreeSet<String>,
+    material: &BTreeSet<String>,
+    containers: &BTreeSet<String>,
+    material_complete: bool,
+) -> RecoveryUnion {
     let mut union = RecoveryUnion {
         ids: candidates.clone(),
         ..RecoveryUnion::default()
@@ -2050,7 +2166,14 @@ pub fn resolve_responsibilities(
                 if let Some(rootfs) = state.rootfs.as_ref().filter(|r| r.valid()) {
                     union.rootfs.insert(id.clone(), rootfs.clone());
                 }
-                if let Err(reason) = driver_settled_with(h, p, &state, material.contains(id)) {
+                let known_material = if material.contains(id) {
+                    Some(true)
+                } else if material_complete {
+                    Some(false)
+                } else {
+                    None
+                };
+                if let Err(reason) = driver_settled_with(h, p, &state, known_material) {
                     union.unresolved.insert(id.clone());
                     union.reasons.insert(id.clone(), reason);
                 }
@@ -2105,7 +2228,7 @@ pub fn resolve_responsibilities(
 pub fn recovery_union(h: &dyn Host, p: &Paths) -> RecoveryUnion {
     let mut candidates: BTreeSet<String> = BTreeSet::new();
     let mut material: BTreeSet<String> = BTreeSet::new();
-    if let Ok(names) = h.read_dir(&p.state_dir()) {
+    let state_dir_ok = if let Ok(names) = h.read_dir(&p.state_dir()) {
         for name in names {
             match classify_state_entry(&name.to_string_lossy()) {
                 StateEntry::Main(id) => {
@@ -2122,12 +2245,15 @@ pub fn recovery_union(h: &dyn Host, p: &Paths) -> RecoveryUnion {
                 StateEntry::Ignored | StateEntry::Unknown => {}
             }
         }
-    }
+        true
+    } else {
+        false
+    };
     if let Ok(ids) = list_task_dirs(h, p) {
         candidates.extend(ids);
     }
     let containers: BTreeSet<String> = list_container_names(h).unwrap_or_default();
-    resolve_responsibilities(h, p, &candidates, &material, &containers)
+    resolve_responsibilities_with(h, p, &candidates, &material, &containers, state_dir_ok)
 }
 
 /// A protected recovery copy of this task's record, or its unreadable sidecar.
@@ -2213,7 +2339,7 @@ fn normally_closed(state: &TaskState) -> bool {
 /// kept. It is `pub` because the runner asks the same question about the task it just
 /// finished.
 pub fn driver_settled(h: &dyn Host, p: &Paths, state: &TaskState) -> Result<(), String> {
-    driver_settled_with(h, p, state, false)
+    driver_settled_with(h, p, state, None)
 }
 
 /// The same judgement when the caller already knows whether protected recovery
@@ -2222,7 +2348,7 @@ fn driver_settled_with(
     h: &dyn Host,
     p: &Paths,
     state: &TaskState,
-    has_recovery_material: bool,
+    known_recovery_material: Option<bool>,
 ) -> Result<(), String> {
     // The common trust precondition of every path.
     if state.plan.is_none() {
@@ -2231,7 +2357,9 @@ fn driver_settled_with(
     if state.state_note.is_some() {
         return Err("the record was rebuilt from an unreadable file".to_string());
     }
-    if has_recovery_material || recovery_material_present(h, p, &state.task_id) {
+    let has_recovery_material =
+        known_recovery_material.unwrap_or_else(|| recovery_material_present(h, p, &state.task_id));
+    if has_recovery_material {
         return Err("recovery material exists for this record".to_string());
     }
     if state.released_by.is_some() {
@@ -2550,4 +2678,30 @@ fn canonical_live_driver(
         _ => return Err("nvidia-smi does not report the target version".to_string()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_units_parses_only_our_units() {
+        let s = "nvm-task-20260928T101530Z-3f9a0c12.service loaded active running x\n\
+                 nvm-task-bad.service loaded active running x\n\
+                 other.service loaded active running x\n\
+                 nvm-verify-true.service loaded inactive dead x\n";
+        let rows = parse_list_units(s);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].task_id, "20260928T101530Z-3f9a0c12");
+        assert!(!unit_stopped(&rows[0]));
+    }
+
+    #[test]
+    fn show_parsing() {
+        let props = parse_show(
+            "LoadState=not-found\nActiveState=inactive\nSubState=dead\nResult=success\nExecMainStatus=0\n",
+        );
+        assert_eq!(props.get("LoadState").unwrap(), "not-found");
+        assert_eq!(props.get("ExecMainStatus").unwrap(), "0");
+    }
 }

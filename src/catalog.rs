@@ -179,18 +179,9 @@ pub fn read_versions(h: &dyn Host) -> Result<Vec<Version>, serde_json::Value> {
     let out = match fetch(h) {
         Ok(stdout) => stdout,
         Err(out) => {
-            let reason = fetch_failure_reason(&out);
-            let (key, params) = match &reason {
-                crate::host::Reason::Keyed { key, params } => ((*key), params.clone()),
-                crate::host::Reason::Stderr(_) => match out.exit {
-                    crate::host::Exit::Code(code) => (REASON_EXIT_STATUS, json!({"code": code})),
-                    crate::host::Exit::Signal(signal) => (REASON_SIGNAL, json!({"signal": signal})),
-                    crate::host::Exit::TimedOut => (
-                        REASON_TIMED_OUT,
-                        json!({"seconds": CATALOG_CMD_TIMEOUT.as_secs()}),
-                    ),
-                    crate::host::Exit::SpawnFailed => (REASON_SPAWN_FAILED, json!({})),
-                },
+            let (key, params) = match fetch_failure_reason(&out) {
+                crate::host::Reason::Keyed { key, params } => (key, params),
+                crate::host::Reason::Stderr(_) => out.exit.reason_parts(CATALOG_CMD_TIMEOUT),
             };
             let raw = out.stderr_text();
             // the log's reason is the real `{key, params}` object and the curl stderr is the
@@ -928,18 +919,28 @@ pub enum GpuFit {
     Newer { first: Version },
 }
 
-pub fn fit(table: &[GpuEntry], versions: &[&str], device: u16, v: &Version) -> GpuFit {
-    if let Some(l) = last_branch_of(table, device) {
+fn fit_bounds(last_branch: Option<u32>, first: Option<&Version>, v: &Version) -> GpuFit {
+    if let Some(l) = last_branch {
         if v.major() > l {
             return GpuFit::Legacy { last_branch: l };
         }
     }
-    if let Some(f) = first_of(table, versions, device) {
-        if v < &f {
-            return GpuFit::Newer { first: f };
+    if let Some(f) = first {
+        if v < f {
+            return GpuFit::Newer { first: f.clone() };
         }
     }
     GpuFit::Supported
+}
+
+pub fn fit(table: &[GpuEntry], versions: &[&str], device: u16, v: &Version) -> GpuFit {
+    let last_branch = last_branch_of(table, device);
+    if let Some(l) = last_branch {
+        if v.major() > l {
+            return GpuFit::Legacy { last_branch: l };
+        }
+    }
+    fit_bounds(last_branch, first_of(table, versions, device).as_ref(), v)
 }
 
 /// Whether the selected GPUs mix closed-only and open-only devices.
@@ -1015,19 +1016,29 @@ pub fn gpu_list(
             let first = first_of(table, versions, gpu.device);
             let too_new = items
                 .iter()
-                .filter(|v| matches!(fit(table, versions, gpu.device, v), GpuFit::Legacy { .. }))
+                .filter(|v| {
+                    matches!(
+                        fit_bounds(last_branch, first.as_ref(), v),
+                        GpuFit::Legacy { .. }
+                    )
+                })
                 .cloned()
                 .collect();
             let too_old = items
                 .iter()
-                .filter(|v| matches!(fit(table, versions, gpu.device, v), GpuFit::Newer { .. }))
+                .filter(|v| {
+                    matches!(
+                        fit_bounds(last_branch, first.as_ref(), v),
+                        GpuFit::Newer { .. }
+                    )
+                })
                 .cloned()
                 .collect();
             let usable_from = open_unbuildable.and_then(|excluded| {
                 items
                     .iter()
                     .filter(|v| {
-                        fit(table, versions, gpu.device, v) == GpuFit::Supported
+                        fit_bounds(last_branch, first.as_ref(), v) == GpuFit::Supported
                             && (modules == Modules::ClosedOnly || !excluded.contains(&v.text()))
                     })
                     .min()

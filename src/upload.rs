@@ -478,9 +478,6 @@ pub fn deb_version_ok(version: &str) -> Option<(Vec<u32>, Option<u32>)> {
         }
         nums.push(p.parse::<u32>().ok()?);
     }
-    if revision.is_none() && version == upstream {
-        // A version without a revision is still acceptable.
-    }
     Some((nums, revision))
 }
 

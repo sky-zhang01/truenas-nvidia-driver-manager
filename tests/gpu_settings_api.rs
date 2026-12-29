@@ -41,6 +41,7 @@ fn passing_check(pass: Pass) -> CheckRecord {
         version_ok: true,
         passed: true,
         load_order: None,
+        nvreg: None,
     }
 }
 

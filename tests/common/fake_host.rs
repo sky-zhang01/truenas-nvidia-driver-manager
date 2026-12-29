@@ -3885,6 +3885,68 @@ impl Host for FakeHost {
         }))
     }
 
+    fn open_cooperative_lock(
+        &self,
+        host_path: &Path,
+    ) -> std::io::Result<Option<Box<dyn HostLock + Send>>> {
+        let viewed = self.view(host_path);
+        let Some(parent) = viewed.parent() else {
+            return Ok(None);
+        };
+        let parent_real = self.real_path(&parent.to_string_lossy())?;
+        match std::fs::symlink_metadata(&parent_real) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "the cooperative lock parent is not a directory",
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        let key = lock_key(&viewed.to_string_lossy());
+        self.note("open_cooperative_lock", &key);
+        let real = self.real_path_nofollow(&viewed.to_string_lossy())?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o644).custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = opts.open(&real)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the lock path is not a regular file",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.mode() & 0o022 != 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "the lock file is writable by group or others",
+                ));
+            }
+            if meta.uid() != unsafe { libc::geteuid() } {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "the lock file belongs to another user",
+                ));
+            }
+        }
+        Ok(Some(Box::new(FakeLock {
+            key,
+            real,
+            held: false,
+            inner: self.inner.clone(),
+        })))
+    }
+
     fn uname_release(&self) -> std::io::Result<String> {
         Ok(self.inner.uname.lock().unwrap().clone())
     }

@@ -344,8 +344,18 @@ impl AuthState {
         s: &Settings,
         reason: &str,
     ) -> Option<IssuedSetupCode> {
+        let state = self.load_state(h, p, s);
+        self.ensure_setup_code_for_state(h, &state, reason)
+    }
+
+    pub(crate) fn ensure_setup_code_for_state(
+        &self,
+        h: &dyn Host,
+        state: &CredentialState,
+        reason: &str,
+    ) -> Option<IssuedSetupCode> {
         let mut guard = self.setup_code.lock().unwrap_or_else(|e| e.into_inner());
-        if self.load_state(h, p, s) != CredentialState::SetupRequired {
+        if *state != CredentialState::SetupRequired {
             *guard = None;
             return None;
         }
@@ -392,7 +402,8 @@ impl AuthState {
             state => return Err(SetupError::Credentials(state)),
         }
         let mut guard = self.limiter.lock().await;
-        let issued = self.ensure_setup_code(&*h, &p, &s, "reset");
+        let issued =
+            self.ensure_setup_code_for_state(&*h, &CredentialState::SetupRequired, "reset");
         let code_renewed = issued
             .as_ref()
             .is_some_and(|issued| issued.reason == "expired");
@@ -453,35 +464,42 @@ impl AuthState {
         Ok(issue_session(&credentials.session_key, h.wall_ms()))
     }
 
+    /// Read and validate credentials once, mapping non-Ok states with `settings` when supplied.
+    pub(crate) fn load_credentials(
+        &self,
+        h: &dyn Host,
+        p: &Paths,
+        settings: Option<&Settings>,
+    ) -> Result<Credentials, CredentialState> {
+        match store::read_json_recovering::<Credentials>(h, &p.credentials()) {
+            JsonRead::Ok(c) => Ok(c),
+            JsonRead::Missing => match settings {
+                Some(s) if s.username.is_none() => Err(CredentialState::UsernameInvalid),
+                _ => Err(CredentialState::SetupRequired),
+            },
+            JsonRead::DirUnreadable(_) => Err(CredentialState::Unreadable(
+                UnreadableReason::DirectoryUnreadable,
+            )),
+            JsonRead::FileUnreadable(_) => Err(CredentialState::Unreadable(
+                UnreadableReason::FileUnreadable,
+            )),
+            JsonRead::Incomplete | JsonRead::NotJson => {
+                Err(CredentialState::Unreadable(UnreadableReason::NotJson))
+            }
+            JsonRead::Invalid => Err(CredentialState::Unreadable(UnreadableReason::FieldInvalid)),
+        }
+    }
+
     /// Read the credential state without creating an account.
     pub fn load_state(&self, h: &dyn Host, p: &Paths, s: &Settings) -> CredentialState {
-        match store::read_json_recovering::<Credentials>(h, &p.credentials()) {
-            JsonRead::Ok(_) => CredentialState::Ok,
-            JsonRead::Missing => {
-                if s.username.is_some() {
-                    CredentialState::SetupRequired
-                } else {
-                    CredentialState::UsernameInvalid
-                }
-            }
-            JsonRead::DirUnreadable(_) => {
-                CredentialState::Unreadable(UnreadableReason::DirectoryUnreadable)
-            }
-            JsonRead::FileUnreadable(_) => {
-                CredentialState::Unreadable(UnreadableReason::FileUnreadable)
-            }
-            JsonRead::Incomplete | JsonRead::NotJson => {
-                CredentialState::Unreadable(UnreadableReason::NotJson)
-            }
-            JsonRead::Invalid => CredentialState::Unreadable(UnreadableReason::FieldInvalid),
+        match self.load_credentials(h, p, Some(s)) {
+            Ok(_) => CredentialState::Ok,
+            Err(state) => state,
         }
     }
 
     fn read_credentials(&self, h: &dyn Host, p: &Paths) -> Option<Credentials> {
-        match store::read_json_recovering::<Credentials>(h, &p.credentials()) {
-            JsonRead::Ok(c) => Some(c),
-            _ => None,
-        }
+        self.load_credentials(h, p, None).ok()
     }
 
     /// A read-only credential snapshot for SSH sign-in, preserving the exact failure state.
@@ -490,20 +508,7 @@ impl AuthState {
         h: &dyn Host,
         p: &Paths,
     ) -> Result<Credentials, CredentialState> {
-        match store::read_json_recovering::<Credentials>(h, &p.credentials()) {
-            JsonRead::Ok(c) => Ok(c),
-            JsonRead::Missing => Err(CredentialState::SetupRequired),
-            JsonRead::FileUnreadable(_) => Err(CredentialState::Unreadable(
-                UnreadableReason::FileUnreadable,
-            )),
-            JsonRead::DirUnreadable(_) => Err(CredentialState::Unreadable(
-                UnreadableReason::DirectoryUnreadable,
-            )),
-            JsonRead::Incomplete | JsonRead::NotJson => {
-                Err(CredentialState::Unreadable(UnreadableReason::NotJson))
-            }
-            JsonRead::Invalid => Err(CredentialState::Unreadable(UnreadableReason::FieldInvalid)),
-        }
+        self.load_credentials(h, p, None)
     }
 
     /// The number of registered SSH keys, `0` when the file is unreadable.
@@ -523,18 +528,21 @@ impl AuthState {
         user: String,
         pass: String,
     ) -> LoginOutcome {
-        let state = self.load_state(&*h, &p, &s);
-        if !state.is_ok() {
-            return LoginOutcome::Credentials(state);
-        }
-        let credentials = match self.read_credentials(&*h, &p) {
-            Some(c) => c,
-            None => {
-                return LoginOutcome::Credentials(CredentialState::Unreadable(
-                    UnreadableReason::FileUnreadable,
-                ))
-            }
+        let credentials = match self.load_credentials(&*h, &p, Some(&s)) {
+            Ok(c) => c,
+            Err(state) => return LoginOutcome::Credentials(state),
         };
+        self.login_with_credentials(h, credentials, user, pass)
+            .await
+    }
+
+    pub(crate) async fn login_with_credentials(
+        &self,
+        h: std::sync::Arc<dyn Host>,
+        credentials: Credentials,
+        user: String,
+        pass: String,
+    ) -> LoginOutcome {
         let mut guard = self.limiter.lock().await;
         let now = h.now();
         {
@@ -604,6 +612,16 @@ impl AuthState {
         p: &Paths,
         headers: &HeaderMap,
     ) -> Result<Session, SessionError> {
+        self.check_session_with_credentials(h, p, headers)
+            .map(|(session, _)| session)
+    }
+
+    pub(crate) fn check_session_with_credentials(
+        &self,
+        h: &dyn Host,
+        p: &Paths,
+        headers: &HeaderMap,
+    ) -> Result<(Session, Credentials), SessionError> {
         let cookie = headers
             .get(axum::http::header::COOKIE)
             .and_then(|v| v.to_str().ok())
@@ -615,7 +633,9 @@ impl AuthState {
         let Some(credentials) = self.read_credentials(h, p) else {
             return Err(SessionError::Unauthorized);
         };
-        if !verify_cookie(&credentials.session_key, issued, nonce, mac) {
+        let key = store::unhex(&credentials.session_key).unwrap_or_default();
+        let expected_cookie = cookie_mac_bytes(&key, issued, nonce);
+        if !mac_matches_bytes(&expected_cookie, Some(mac)) {
             return Err(SessionError::Unauthorized);
         }
         let now = h.wall_ms();
@@ -630,15 +650,18 @@ impl AuthState {
             }
         }
         let presented = headers.get("x-nvm-token").and_then(|v| v.to_str().ok());
-        let expected = request_token(&credentials.session_key, issued, nonce);
-        if !token_matches(&expected, presented) {
+        let expected_token = request_token_bytes(&key, issued, nonce);
+        if !mac_matches_bytes(&expected_token, presented) {
             return Err(SessionError::Unauthorized);
         }
-        Ok(Session {
-            mac: mac.to_string(),
-            issued,
-            nonce: nonce.to_string(),
-        })
+        Ok((
+            Session {
+                mac: mac.to_string(),
+                issued,
+                nonce: nonce.to_string(),
+            },
+            credentials,
+        ))
     }
 
     /// password change: change the password atomically. The caller holds the credentials
@@ -918,39 +941,47 @@ pub fn sign_cookie(session_key: &str, issued: u64, nonce: &str) -> String {
     format!("{issued}.{nonce}.{mac}")
 }
 
-pub fn cookie_mac(session_key: &str, issued: u64, nonce: &str) -> String {
-    let key = store::unhex(session_key).unwrap_or_default();
-    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(&key).expect("hmac key");
+fn cookie_mac_bytes(key: &[u8], issued: u64, nonce: &str) -> [u8; 32] {
+    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key).expect("hmac key");
     mac.update(b"nvm-session\n");
     mac.update(issued.to_string().as_bytes());
     mac.update(b"\n");
     mac.update(nonce.as_bytes());
-    store::hex(&mac.finalize().into_bytes())
+    mac.finalize().into_bytes().into()
+}
+
+fn request_token_bytes(key: &[u8], issued: u64, nonce: &str) -> [u8; 32] {
+    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key).expect("hmac key");
+    mac.update(b"nvm-token\n");
+    mac.update(issued.to_string().as_bytes());
+    mac.update(nonce.as_bytes());
+    mac.finalize().into_bytes().into()
+}
+
+pub fn cookie_mac(session_key: &str, issued: u64, nonce: &str) -> String {
+    let key = store::unhex(session_key).unwrap_or_default();
+    store::hex(&cookie_mac_bytes(&key, issued, nonce))
 }
 
 /// Request token: `HMAC(session_key, "nvm-token\n" + issued + nonce)`.
 /// The browser does not send this value by itself.
 pub fn request_token(session_key: &str, issued: u64, nonce: &str) -> String {
     let key = store::unhex(session_key).unwrap_or_default();
-    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(&key).expect("hmac key");
-    mac.update(b"nvm-token\n");
-    mac.update(issued.to_string().as_bytes());
-    mac.update(nonce.as_bytes());
-    store::hex(&mac.finalize().into_bytes())
+    store::hex(&request_token_bytes(&key, issued, nonce))
 }
 
 pub fn verify_cookie(session_key: &str, issued: u64, nonce: &str, mac_hex: &str) -> bool {
-    token_matches(&cookie_mac(session_key, issued, nonce), Some(mac_hex))
+    let key = store::unhex(session_key).unwrap_or_default();
+    mac_matches_bytes(&cookie_mac_bytes(&key, issued, nonce), Some(mac_hex))
 }
 
-/// Compare a lowercase hex MAC. A missing or malformed value still walks the
-/// full digest so the two outcomes take the same comparison path.
-fn token_matches(expected_hex: &str, presented: Option<&str>) -> bool {
-    let expected = store::unhex(expected_hex).unwrap_or_else(|| vec![0u8; 32]);
+/// Compare a lowercase hex MAC against raw digest bytes. A missing or malformed value still walks
+/// the full digest so the two outcomes take the same comparison path.
+fn mac_matches_bytes(expected: &[u8; 32], presented: Option<&str>) -> bool {
     let mut given = [0u8; 32];
-    let mut diff = if expected.len() == 32 { 0u8 } else { 1 };
+    let mut diff = 0u8;
     let parsed = presented.and_then(|text| {
-        if text.len() == 64 && is_lower_hex(text) {
+        if store::is_lower_hex(text, 64) {
             store::unhex(text)
         } else {
             None
@@ -960,17 +991,10 @@ fn token_matches(expected_hex: &str, presented: Option<&str>) -> bool {
         Some(bytes) if bytes.len() == 32 => given.copy_from_slice(&bytes),
         _ => diff |= 1,
     }
-    if expected.len() == 32 {
-        for (a, b) in expected.iter().zip(given.iter()) {
-            diff |= a ^ b;
-        }
+    for (a, b) in expected.iter().zip(given.iter()) {
+        diff |= a ^ b;
     }
     diff == 0
-}
-
-fn is_lower_hex(text: &str) -> bool {
-    text.bytes()
-        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// `issued.nonce.mac`, with an 8-byte lowercase nonce and a 32-byte mac.
@@ -986,7 +1010,7 @@ fn split_cookie(raw: &str) -> Option<(u64, &str, &str)> {
         return None;
     }
     let issued = issued_text.parse::<u64>().ok()?;
-    if nonce.len() != 16 || !is_lower_hex(nonce) || mac.len() != 64 || !is_lower_hex(mac) {
+    if !store::is_lower_hex(nonce, 16) || !store::is_lower_hex(mac, 64) {
         return None;
     }
     Some((issued, nonce, mac))
@@ -998,7 +1022,7 @@ fn parse_logged_out(bytes: &[u8], now: u64) -> BTreeMap<String, u64> {
     };
     let mut out = BTreeMap::new();
     for entry in file.entries {
-        if entry.expiry > now && entry.mac.len() == 64 && is_lower_hex(&entry.mac) {
+        if entry.expiry > now && store::is_lower_hex(&entry.mac, 64) {
             out.insert(entry.mac, entry.expiry);
         }
     }

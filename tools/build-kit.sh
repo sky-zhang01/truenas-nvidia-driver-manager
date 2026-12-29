@@ -20,10 +20,10 @@ MANIFEST="${REPO_ROOT}/src/build_kit/packages.tsv"
 
 # The pinned build environment: the same values the program carries (a Rust test
 # cross-checks them).
-IMAGE_REF="debian@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
-IMAGE_ID="sha256:567e3c17b188e21cd42aa5e1c55e16d8270f880ed8ea321dbd40f993467efc4c"
-IMAGE_INDEX_ID="sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
-SNAPSHOT="20261005T000000Z"
+IMAGE_REF="debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979"
+IMAGE_ID="sha256:f1952adcbdce8c2687d152ce5685ae0e541bdbd73963e8a255f8f629ebf71b23"
+IMAGE_INDEX_ID="sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979"
+SNAPSHOT="20261225T000000Z"
 TOP_PACKAGES="gcc-14 gcc-12 binutils make libc6-dev kmod squashfs-tools libelf-dev patch xz-utils"
 
 # The local image ID: a classic image store reports the per-platform image ID
@@ -105,12 +105,15 @@ apt-get install -y --print-uris --no-install-recommends --download-only ${NVM_TO
     > /tmp/uris 2>/dev/null || true
 grep "^'" /tmp/uris | awk -F"'" '{print $2}' | LC_ALL=C sort -u > /tmp/urls
 [ -s /tmp/urls ] || { echo "build-kit: apt printed no download address" >&2; exit 1; }
+: > /tmp/urls.decoded
+while IFS= read -r candidate; do
+    printf '%s\t%s\n' "$(decode_uri "${candidate}")" "${candidate}" >> /tmp/urls.decoded
+done < /tmp/urls
 apt-get install -y -qq --no-install-recommends --download-only ${NVM_TOP_PACKAGES} >&2
 cd /var/cache/apt/archives
 : > /tmp/rows
 for deb in *.deb; do
-    pkg="$(dpkg-deb -f "${deb}" Package)"
-    ver="$(dpkg-deb -f "${deb}" Version)"
+    IFS="$(printf '\t')" read -r pkg ver <<< "$(dpkg-deb -W --showformat='${Package}\t${Version}\n' "${deb}")"
     # Filename/Size/SHA256 come from the signed Packages index of this timestamp.
     fields="$(apt-cache show "${pkg}=${ver}")" \
         || { echo "build-kit: no index entry for ${pkg}=${ver}" >&2; exit 1; }
@@ -132,8 +135,8 @@ for deb in *.deb; do
     # from the index"; exactly one hit is allowed. The manifest records https
     # (downloads use https, like the deployment guide).
     url=""
-    while IFS= read -r candidate; do
-        case "$(decode_uri "${candidate}")" in
+    while IFS="$(printf '\t')" read -r decoded candidate; do
+        case "${decoded}" in
             "http://snapshot.debian.org/archive/debian/${NVM_SNAPSHOT}/${pool}" | \
                 "http://snapshot.debian.org/archive/debian-security/${NVM_SNAPSHOT}/${pool}")
                 [ -z "${url}" ] \
@@ -141,7 +144,7 @@ for deb in *.deb; do
                 url="https://${candidate#http://}"
                 ;;
         esac
-    done < /tmp/urls
+    done < /tmp/urls.decoded
     [ -n "${url}" ] \
         || { echo "build-kit: apt listed no address for ${pkg}=${ver} (${pool})" >&2; exit 1; }
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' \

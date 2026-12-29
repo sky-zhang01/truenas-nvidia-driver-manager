@@ -122,6 +122,7 @@ pub fn save(ctx: &mut RunCtx) -> Result<(), SaveFailure> {
         }),
         keep: Some(true),
         gpu_unlock_targets: Vec::new(),
+        nvreg: Default::default(),
     };
     publish_original_record(ctx, &row_dir, &record)?;
     ctx.log(

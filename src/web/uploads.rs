@@ -3,7 +3,7 @@ use super::*;
 // ---- upload creation / file upload / current upload
 // ----------------------------------------------------------
 
-const UPLOAD_TOOLKIT_FALLBACK: &str = "1.20.1-1";
+const UPLOAD_TOOLKIT_FALLBACK: &str = "1.20.3-1";
 
 pub(super) async fn upload_toolkit_version(State((ctx, _)): State<AppState>) -> Response {
     match tokio::task::spawn_blocking(move || {
@@ -161,10 +161,7 @@ fn received_file_response(
     >,
 ) -> Response {
     match result {
-        Ok((file, group)) => {
-            let _ = &group;
-            json_response(json!({"file": file, "group": group}))
-        }
+        Ok((file, group)) => json_response(json!({"file": file, "group": group})),
         Err(crate::upload::UploadReject::Busy { params }) => {
             ApiError::new(StatusCode::CONFLICT, "upload.busy")
                 .params(params)

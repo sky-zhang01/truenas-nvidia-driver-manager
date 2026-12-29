@@ -125,6 +125,37 @@ export type HomeGpuUnlock =
   | { unknown: ReasonField; value?: undefined }
   | null;
 
+export interface NvregParams {
+  NVreg_EnableResizableBar?: 0 | 1;
+  NVreg_DynamicPowerManagement?: 0 | 1 | 2 | 3;
+  NVreg_EnableStreamMemOPs?: 0 | 1;
+  NVreg_EnableGpuFirmware?: 0 | 1;
+}
+
+export interface HomeNvregItem {
+  name: string;
+  configured: number;
+  active: Reading<number>;
+  matched: boolean;
+}
+
+export type HomeNvreg =
+  | { value: { items: HomeNvregItem[] }; unknown?: undefined }
+  | { unknown: ReasonField; value?: undefined }
+  | null;
+
+export interface NvregCheckItem {
+  name: string;
+  expected: number;
+  observed: Reading<number>;
+  ok: boolean;
+}
+
+export interface NvregCheckRecord {
+  items: NvregCheckItem[];
+  ok: boolean;
+}
+
 export interface HomeResponse {
   loaded_version: Reading<string>;
   canonical: { version: Reading<string>; sha256: Reading<string> };
@@ -134,6 +165,7 @@ export interface HomeResponse {
   original_saved: OriginalSaved;
   gpus: HomeGpus;
   gpu_unlock?: HomeGpuUnlock;
+  nvreg?: HomeNvreg;
   latest_task: HomeTaskRecord | { unknown: ReasonField } | null;
   interrupted: HomeTaskRecord | null;
   active_task: ActiveTask | { unknown: ReasonField } | null;
@@ -171,8 +203,8 @@ export interface UploadFileResponse {
 }
 
 export type PlanSource =
-  | { kind: "official"; version: string; gpus: string[]; gpu_unlock?: boolean }
-  | { kind: "upload"; group_id: string; version: string; gpus: string[]; gpu_unlock?: boolean }
+  | { kind: "official"; version: string; gpus: string[]; gpu_unlock?: boolean; nvreg?: NvregParams }
+  | { kind: "upload"; group_id: string; version: string; gpus: string[]; gpu_unlock?: boolean; nvreg?: NvregParams }
   | { kind: "local"; row_id: string };
 
 export interface PlanDialogSource {
@@ -270,6 +302,7 @@ export interface DriverRow {
   size: number | null;
   target_kernel: string | null;
   gpu_unlock_targets: string[] | null;
+  nvreg?: NvregParams | null;
   status: "in_use" | "available" | "kernel_mismatch" | "UNKNOWN";
   keep: boolean | null;
   can_update: boolean;
@@ -338,6 +371,78 @@ export interface TaskError {
   raw: string | null;
 }
 
+export interface ClockRange {
+  min: number;
+  max: number;
+}
+
+export interface GpuPolicyEntry {
+  persistence_mode?: boolean;
+  power_limit_watts?: string;
+  gpu_locked_clocks_mhz?: ClockRange;
+  memory_locked_clocks_mhz?: ClockRange;
+}
+
+export interface GpuPolicyFile {
+  gpus: Record<string, GpuPolicyEntry>;
+}
+
+export type PolicyActionStatus =
+  | "applied"
+  | "reset"
+  | "already_matched"
+  | "could_not_apply"
+  | "not_needed";
+
+export interface PolicyControlResult {
+  status: PolicyActionStatus;
+  reason?: string | null;
+}
+
+export interface GpuPolicyApplyResult {
+  pci_bus_id: string;
+  persistence_mode: PolicyControlResult;
+  power_limit: PolicyControlResult;
+  gpu_locked_clocks: PolicyControlResult;
+  memory_locked_clocks: PolicyControlResult;
+}
+
+export interface LiveGpuCapabilities {
+  pci_bus_id: string;
+  name: string;
+  compute_cap: string | null;
+  persistence_mode: boolean | null;
+  power_limit_watts: string | null;
+  default_power_limit_watts: string | null;
+  min_power_limit_watts: string | null;
+  max_power_limit_watts: string | null;
+  current_graphics_clock_mhz: number | null;
+  max_graphics_clock_mhz: number | null;
+  current_memory_clock_mhz: number | null;
+  max_memory_clock_mhz: number | null;
+  gpu_clocks_supported: boolean | null;
+  memory_clocks_supported: boolean | null;
+}
+
+export type LiveGpuReading =
+  | { value: LiveGpuCapabilities[]; unknown?: undefined }
+  | { unknown: ReasonField; value?: undefined };
+
+export interface GpuPolicyResponse {
+  policy: GpuPolicyFile | null;
+  policy_error: ReasonField | null;
+  live: LiveGpuReading;
+  pid_host_ok: boolean;
+}
+
+export interface GpuPolicyMutationResponse {
+  policy: GpuPolicyFile | null;
+  policy_cleared?: boolean;
+  results: GpuPolicyApplyResult[];
+  reset_error?: ReasonField | null;
+  live: LiveGpuReading;
+}
+
 export interface GpuSettingResult {
   status: "restored" | "already_matched" | "could_not_restore" | "not_needed";
   reason?: string | null;
@@ -355,8 +460,12 @@ export interface GpuSettingsRecord {
     pci_bus_id: string;
     persistence_mode: GpuSettingResult;
     power_limit: GpuSettingResult;
+    gpu_locked_clocks?: GpuSettingResult | null;
+    memory_locked_clocks?: GpuSettingResult | null;
   }[];
   skipped_reason: string | null;
+  policy?: GpuPolicyFile | null;
+  policy_error?: string | null;
 }
 
 export interface TaskDetail {
@@ -432,6 +541,7 @@ export interface CheckRecord {
   version_ok: boolean;
   passed: boolean;
   load_order?: LoadOrderRecord;
+  nvreg?: NvregCheckRecord;
 }
 
 export interface LoadOrderRecord {
@@ -646,6 +756,38 @@ export function getHome(): Promise<HomeResponse> {
 
 export function getGpuUsers(): Promise<GpuSnapshot> {
   return apiFetch<GpuSnapshot>("/api/gpu-users");
+}
+
+export function getGpuPolicy(): Promise<GpuPolicyResponse> {
+  return apiFetch<GpuPolicyResponse>("/api/gpu-policy");
+}
+
+export function putGpuPolicy(
+  pciBusId: string,
+  policy: GpuPolicyEntry | null,
+  apply: boolean,
+): Promise<GpuPolicyMutationResponse> {
+  return apiFetch<GpuPolicyMutationResponse>(
+    "/api/gpu-policy",
+    jsonInit("PUT", { pci_bus_id: pciBusId, policy, apply }),
+  );
+}
+
+export function postApplyGpuPolicy(pciBusId?: string | null): Promise<GpuPolicyMutationResponse> {
+  return apiFetch<GpuPolicyMutationResponse>(
+    "/api/gpu-policy/apply",
+    jsonInit("POST", pciBusId ? { pci_bus_id: pciBusId } : {}),
+  );
+}
+
+export function postResetGpuPolicy(
+  pciBusId: string | null,
+  clearPolicy: boolean,
+): Promise<GpuPolicyMutationResponse> {
+  return apiFetch<GpuPolicyMutationResponse>(
+    "/api/gpu-policy/reset",
+    jsonInit("POST", { pci_bus_id: pciBusId, clear_policy: clearPolicy }),
+  );
 }
 
 export function getVersions(): Promise<VersionsResponse> {

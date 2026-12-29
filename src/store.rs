@@ -87,6 +87,11 @@ impl Paths {
     pub fn startup_check(&self) -> PathBuf {
         self.manager().join(".startup-check")
     }
+
+    /// Declarative per-GPU headless policy stored in `/var/lib/nvm`.
+    pub fn gpu_policy(&self) -> PathBuf {
+        self.manager().join("gpu-policy.json")
+    }
 }
 
 /// Keep secrets private (0o700); other data directories use 0o755.
@@ -424,7 +429,12 @@ pub fn flush_recovery(h: &dyn Host, dir: &Path, file_name: &str) -> io::Result<(
 /// by this function.
 pub fn clean_leftovers(h: &dyn Host, p: &Paths) -> io::Result<()> {
     let mut first_error: Option<io::Error> = None;
-    for dir in [p.manager().join("secrets"), p.bin(), p.state_dir()] {
+    for dir in [
+        p.manager(),
+        p.manager().join("secrets"),
+        p.bin(),
+        p.state_dir(),
+    ] {
         if let Err(e) = flush_recovery_dir(h, &dir) {
             first_error.get_or_insert(e);
         }
@@ -438,7 +448,7 @@ pub fn clean_leftovers(h: &dyn Host, p: &Paths) -> io::Result<()> {
         }
     }
     // Temporary files written only by the web process.
-    for dir in [p.manager().join("secrets"), p.bin()] {
+    for dir in [p.manager(), p.manager().join("secrets"), p.bin()] {
         remove_tmp_files(h, &dir)?;
     }
     for base in [p.upload(), p.drivers()] {
@@ -506,7 +516,7 @@ pub fn task_id_ok(s: &str) -> bool {
             if !c.is_ascii_digit() {
                 return false;
             }
-        } else if i >= 17 && !is_lower_hex(*c) {
+        } else if i >= 17 && !is_lower_hex_byte(*c) {
             return false;
         }
     }
@@ -524,13 +534,23 @@ pub fn row_id_ok(s: &str) -> bool {
     }
 }
 
-fn is_lower_hex(b: u8) -> bool {
+fn is_lower_hex_byte(b: u8) -> bool {
     b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+}
+
+/// True when `s` consists solely of lowercase ASCII hex digits.
+pub fn is_lower_hex_str(s: &str) -> bool {
+    s.bytes().all(is_lower_hex_byte)
+}
+
+/// True when `s` has exact byte length `len` and consists solely of lowercase ASCII hex digits.
+pub fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && is_lower_hex_str(s)
 }
 
 /// `^[0-9a-f]{32}$`
 pub fn group_id_ok(s: &str) -> bool {
-    s.len() == GROUP_ID_HEX && s.bytes().all(is_lower_hex)
+    is_lower_hex(s, GROUP_ID_HEX)
 }
 
 /// Convert a day count since 1970-01-01 to a Gregorian civil date using Howard Hinnant's

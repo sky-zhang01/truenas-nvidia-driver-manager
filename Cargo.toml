@@ -1,6 +1,6 @@
 [package]
 name = "truenas-nvidia-driver-manager"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2021"
 rust-version = "1.87"
 # MSRV-aware resolution: resolver 3 makes `cargo update` — the command Renovate's
@@ -24,7 +24,7 @@ test = true
 
 [dependencies]
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
@@ -33,7 +33,7 @@ argon2 = "0.6"
 getrandom = "0.4"
 libc = "0.2"
 # SSHSIG sign-in: pin the version and explicitly exclude RSA from the supported algorithms.
-ssh-key = { version = "=0.7.0", default-features = false, features = ["alloc", "ed25519", "p256", "p384", "sha2"] }
+ssh-key = { version = "=0.7.1", default-features = false, features = ["alloc", "ed25519", "p256", "p384", "sha2"] }
 # Reject weak and low-order Ed25519 public keys.
 ed25519-dalek = "3.0"
 # The tensor unlock's firmware is generated from the NVIDIA installer in process: a zstd tar
@@ -41,7 +41,7 @@ ed25519-dalek = "3.0"
 # needs no C compiler.
 ruzstd = "0.9"
 tar = { version = "0.4", default-features = false }
-object = { version = "0.41", default-features = false, features = ["read_core", "elf", "std"] }
+object = { version = "0.41", default-features = false, features = ["read_core", "elf"] }
 miniz_oxide = "0.9"
 
 [dev-dependencies]
@@ -62,4 +62,5 @@ opt-level = 3
 
 [profile.release]
 strip = true
-lto = "thin"
+lto = "fat"
+codegen-units = 1

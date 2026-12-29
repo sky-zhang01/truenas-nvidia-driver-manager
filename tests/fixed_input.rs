@@ -33,6 +33,7 @@ fn archive_ctx(host: &FakeHost) -> RunCtx {
         gpus: Vec::new(),
         kernel_module_type: None,
         gpu_unlock_targets: Vec::new(),
+        nvreg: Default::default(),
     };
     let ctx = RunCtx {
         host: Arc::new(host.clone()),

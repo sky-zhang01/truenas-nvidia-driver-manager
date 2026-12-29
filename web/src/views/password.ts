@@ -8,7 +8,7 @@ import {
   ApiError,
   type SshKeyItem,
 } from "../api.js";
-import { el, clear, expandText, renderNotice, appendInline, expand } from "../dom.js";
+import { el, clear, expandText, formatDate, renderNotice, appendInline, expand } from "../dom.js";
 import {
   CHALLENGE_PLACEHOLDER,
   checkPublicKeyText,
@@ -105,14 +105,6 @@ export function renderPassword(app: App, container: HTMLElement): void {
   renderSshKeys(app, container);
 }
 
-function addedAtText(addedAt: number): string {
-  const date = new Date(addedAt);
-  if (Number.isNaN(date.getTime())) return "UNKNOWN";
-  const pad = (n: number): string => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}`;
-}
 
 function keyInvalidReason(params: Record<string, unknown>): unknown {
   const reason = params["reason"];
@@ -164,7 +156,10 @@ function renderSshKeys(app: App, container: HTMLElement): void {
         el("span", { class: "ssh-key-algorithm", text: item.algorithm }),
         el("code", { class: "ssh-key-fingerprint", text: item.fingerprint }),
         el("span", { class: "ssh-key-comment", text: item.comment }),
-        el("span", { class: "ssh-key-added-at", text: addedAtText(item.added_at) }),
+        el("span", {
+          class: "ssh-key-added-at",
+          text: Number.isNaN(new Date(item.added_at).getTime()) ? "UNKNOWN" : formatDate(item.added_at),
+        }),
       );
       row.append(head);
       const commandBox = el("div", { class: "ssh-key-command" });
@@ -349,10 +344,6 @@ function renderSshKeys(app: App, container: HTMLElement): void {
     show();
     app2.addCleanup(() => { if (dialog.open) dialog.close(); dialog.remove(); });
     cancel.addEventListener("click", () => {
-      closeDialog(dialog);
-      dialog.remove();
-    });
-    dialog.addEventListener("cancel", () => {
       closeDialog(dialog);
       dialog.remove();
     });

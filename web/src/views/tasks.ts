@@ -34,6 +34,7 @@ import {
   stateReadErrorReasonKey,
   noOriginalReasonParam,
   normalizeReason,
+  nvregLogParams,
   splitRawOutput,
   QUERY_OBJECT_HOST_TASK_UNIT,
   QUERY_OBJECT_RUNNING_TASK,
@@ -395,9 +396,14 @@ export function logParams(key: string, payload: unknown): Params {
 
       const refresh = p["check_item"] === "refresh";
       const version = p["check_item"] === "version";
-      params["check_item"] = refresh || version
-        ? { key: refresh ? "check.item.refresh" : "check.item.version", params: {} }
-        : "UNKNOWN";
+      const nvreg = p["check_item"] === "nvreg";
+      params["check_item"] = refresh
+        ? { key: "check.item.refresh", params: {} }
+        : version
+          ? { key: "check.item.version", params: {} }
+          : nvreg
+            ? { key: "check.item.nvreg", params: {} }
+            : "UNKNOWN";
       params["check_result"] =
         typeof p["passed"] === "boolean"
           ? { key: p["passed"] ? "check.pass" : "check.fail", params: {} }
@@ -419,6 +425,8 @@ export function logParams(key: string, payload: unknown): Params {
             target: typeof p["expected"] === "string" && p["expected"] !== "" ? p["expected"] : "UNKNOWN",
           },
         };
+      } else if (nvreg) {
+        Object.assign(params, nvregLogParams(p["items"]));
       } else {
         params["observed"] = "UNKNOWN";
         params["expected"] = "UNKNOWN";
@@ -975,27 +983,35 @@ export function renderTask(app: App, container: HTMLElement, taskId: string): vo
       }
 
       if (detail.download && detail.download.total_bytes !== undefined) {
-        downloadArea.textContent = expandText(
-          "download.progress",
-          {
-            done: formatSize(detail.download.done_bytes ?? 0),
-            total: formatSize(detail.download.total_bytes),
-          },
-          lang,
+        setText(
+          downloadArea,
+          expandText(
+            "download.progress",
+            {
+              done: formatSize(detail.download.done_bytes ?? 0),
+              total: formatSize(detail.download.total_bytes),
+            },
+            lang,
+          ),
         );
       }
 
       if (detail.log.reset) clear(logPre);
-      for (const line of detail.log.lines) {
-        logPre.append(document.createTextNode(`${logLineText(app, line)}\n`));
+      if (detail.log.lines.length > 0) {
+        logPre.append(
+          document.createTextNode(
+            `${detail.log.lines.map((line) => logLineText(app, line)).join("\n")}\n`,
+          ),
+        );
       }
 
-      // Rebuild notices only when the rendered facts change.
-      const users = detail.gpu_users?.users ?? [];
-      const items = users.map((u) => gpuUserText(u, lang));
+      // Rebuild notices only when the rendered facts change; ignore checked_at timestamp churn.
+      const gpuUsersSig = detail.gpu_users
+        ? { users: detail.gpu_users.users, errors: detail.gpu_users.errors }
+        : null;
       const noticeSig = JSON.stringify([
         detail.notice,
-        detail.gpu_users,
+        gpuUsersSig,
         detail.gpu_settings,
         detail.replace,
         detail.nvidia_smi_gpus,
@@ -1006,6 +1022,8 @@ export function renderTask(app: App, container: HTMLElement, taskId: string): vo
       ]);
       if (noticeSig !== noticeSignature) {
         noticeSignature = noticeSig;
+        const users = detail.gpu_users?.users ?? [];
+        const items = users.map((u) => gpuUserText(u, lang));
         renderTaskNotice(app, noticeArea, detail, items);
       }
 

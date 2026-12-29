@@ -200,8 +200,9 @@ pub fn parse_inspect(json: &[u8]) -> Result<Vec<InspectedContainer>, String> {
 
 /// The last value of an environment variable in the container's list.
 fn last_env<'a>(env: &'a [String], name: &str) -> Option<&'a str> {
-    let prefix = format!("{name}=");
-    env.iter().rev().find_map(|e| e.strip_prefix(&prefix))
+    env.iter()
+        .rev()
+        .find_map(|e| e.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')))
 }
 
 /// The four rules of for one Docker container (pure function).
@@ -258,7 +259,6 @@ pub fn nvidia_dri_nodes(h: &dyn Host) -> Result<BTreeSet<String>, &'static str> 
         .read_dir(&h.view(dir))
         .map_err(|e| crate::log::io_reason_key(&e))?;
     let mut out = BTreeSet::new();
-    let mut any_readable = false;
     for name in names {
         let name = name.to_string_lossy().into_owned();
         let is_node = (name.starts_with("card")
@@ -273,7 +273,6 @@ pub fn nvidia_dri_nodes(h: &dyn Host) -> Result<BTreeSet<String>, &'static str> 
         let link = dir.join(&name).join("device").join("driver");
         match h.read_link(&h.view(&link)) {
             Ok(target) => {
-                any_readable = true;
                 if target.file_name().map(|n| n == "nvidia").unwrap_or(false) {
                     out.insert(name);
                 }
@@ -282,13 +281,17 @@ pub fn nvidia_dri_nodes(h: &dyn Host) -> Result<BTreeSet<String>, &'static str> 
             Err(_) => return Err(REASON_IO_ERROR),
         }
     }
-    let _ = any_readable;
     Ok(out)
 }
 
 /// Query only the listed container, asking Docker for PIDs without process names or arguments.
 /// No host-wide process enumeration or reads of cmdline/environ are needed.
-fn docker_usage(h: &dyn Host, id: &str, timeout: Duration) -> Usage {
+fn docker_usage(
+    h: &dyn Host,
+    id: &str,
+    timeout: Duration,
+    cached_dri: &mut Option<BTreeSet<String>>,
+) -> Usage {
     let out = h.run(
         &Cmd::new(At::Host, "docker", timeout)
             .arg("top")
@@ -322,12 +325,15 @@ fn docker_usage(h: &dyn Host, id: &str, timeout: Duration) -> Usage {
     if pids.is_empty() {
         return Usage::Unknown;
     }
-    docker_pids_usage(h, pids)
+    docker_pids_usage(h, pids, cached_dri)
 }
 
-fn docker_pids_usage(h: &dyn Host, pids: BTreeSet<u32>) -> Usage {
+fn docker_pids_usage(
+    h: &dyn Host,
+    pids: BTreeSet<u32>,
+    cached_dri: &mut Option<BTreeSet<String>>,
+) -> Usage {
     let mut in_use = false;
-    let mut dri = None;
     for pid in pids {
         let dir = h.view(Path::new(&format!("/proc/{pid}/fd")));
         let Ok(fds) = h.read_dir(&dir) else {
@@ -351,11 +357,11 @@ fn docker_pids_usage(h: &dyn Host, pids: BTreeSet<u32>) -> Usage {
                 in_use = true;
             }
             if let Some(node) = target.strip_prefix("/dev/dri/") {
-                if dri.is_none() {
+                if cached_dri.is_none() {
                     let Ok(nodes) = nvidia_dri_nodes(h) else {
                         return Usage::Unknown;
                     };
-                    dri = Some(nodes);
+                    *cached_dri = Some(nodes);
                 }
                 if node.contains('/') || node.is_empty() {
                     return Usage::Unknown;
@@ -370,7 +376,9 @@ fn docker_pids_usage(h: &dyn Host, pids: BTreeSet<u32>) -> Usage {
                 let Ok(driver) = h.read_link(&link) else {
                     return Usage::Unknown;
                 };
-                if dri.as_ref().is_some_and(|nodes| nodes.contains(node))
+                if cached_dri
+                    .as_ref()
+                    .is_some_and(|nodes| nodes.contains(node))
                     || driver.file_name().is_some_and(|name| name == "nvidia")
                 {
                     in_use = true;
@@ -392,23 +400,10 @@ pub fn category_error(
     out: &crate::host::Output,
     timeout: Duration,
 ) -> CategoryError {
-    use crate::host::Exit;
-    let reason = match out.exit {
-        Exit::TimedOut => crate::task_state::ReasonValue::new(
-            REASON_TIMED_OUT,
-            serde_json::json!({"seconds": timeout.as_secs()}),
-        ),
-        Exit::SpawnFailed => {
-            crate::task_state::ReasonValue::new(REASON_SPAWN_FAILED, serde_json::json!({}))
-        }
-        Exit::Code(c) => {
-            crate::task_state::ReasonValue::new(REASON_EXIT_STATUS, serde_json::json!({"code": c}))
-        }
-        Exit::Signal(s) => {
-            crate::task_state::ReasonValue::new(REASON_SIGNAL, serde_json::json!({"signal": s}))
-        }
-    };
-    CategoryError { kind, reason }
+    CategoryError {
+        kind,
+        reason: out.exit.reason_value(timeout),
+    }
 }
 
 fn run_midclt(
@@ -663,25 +658,30 @@ fn collect_docker_users(
         })
     });
     let nodes = if needs_nodes {
-        nvidia_dri_nodes(h)
+        nvidia_dri_nodes(h).map(Some)
     } else {
-        Ok(BTreeSet::new())
+        Ok(None)
     };
     match nodes {
         Err(reason) => result.errors.push(CategoryError {
             kind: UserKind::Docker,
             reason: crate::task_state::ReasonValue::new(reason, serde_json::json!({})),
         }),
-        Ok(nodes) => {
-            let mut users: Vec<GpuUser> = containers
+        Ok(mut cached_dri) => {
+            let id_set: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+            let empty_dri = BTreeSet::new();
+            let matching: Vec<&InspectedContainer> = containers
                 .iter()
-                .filter(|c| docker_requests_gpu(c, &nodes))
+                .filter(|c| docker_requests_gpu(c, cached_dri.as_ref().unwrap_or(&empty_dri)))
+                .collect();
+            let mut users: Vec<GpuUser> = matching
+                .into_iter()
                 .map(|c| GpuUser {
                     id: format!("docker:{}", if c.id.is_empty() { &c.name } else { &c.id }),
                     name: c.name.trim_start_matches('/').to_string(),
                     kind: UserKind::Docker,
-                    usage: if ids.contains(&c.id) {
-                        docker_usage(h, &c.id, timeout)
+                    usage: if id_set.contains(c.id.as_str()) {
+                        docker_usage(h, &c.id, timeout, &mut cached_dri)
                     } else {
                         Usage::Unknown
                     },
@@ -797,6 +797,8 @@ fn parse_container_users(h: &dyn Host, bytes: &[u8]) -> Result<Vec<GpuUser>, &'s
     let entries: Vec<ContainerEntry> =
         serde_json::from_slice(bytes).map_err(|_| REASON_FORMAT_UNRECOGNIZED)?;
     let mut users = Vec::new();
+    let mut cached_dri: Option<BTreeSet<String>> = None;
+    let empty_dri = BTreeSet::new();
     for entry in entries {
         if entry.id == 0
             || entry.name.is_empty()
@@ -845,14 +847,17 @@ fn parse_container_users(h: &dyn Host, bytes: &[u8]) -> Result<Vec<GpuUser>, &'s
                                 .insert(node.to_string(), target.to_string_lossy().into_owned());
                         }
                     }
-                    let nodes = if source.starts_with("/dev/dri") {
-                        nvidia_dri_nodes(h)?
+                    if source.starts_with("/dev/dri") {
+                        if cached_dri.is_none() {
+                            cached_dri = Some(nvidia_dri_nodes(h)?);
+                        }
+                        requested |=
+                            docker_requests_gpu(&mapping, cached_dri.as_ref().expect("cached dri"));
                     } else {
-                        BTreeSet::new()
-                    };
-                    requested |= docker_requests_gpu(&mapping, &nodes);
+                        requested |= docker_requests_gpu(&mapping, &empty_dri);
+                    }
                 }
-                Some("NIC" | "USB") => {}
+                Some(other) if !other.is_empty() => {}
                 _ => return Err(REASON_FORMAT_UNRECOGNIZED),
             }
         }

@@ -305,8 +305,6 @@ fn execute(ctx: &mut RunCtx, prepared: Option<build_env::BuildEnv>) -> Result<()
 
     if is_official {
         ctx.enter(Phase::Download);
-        ctx.state.phase = Some(Phase::Download);
-        let _ = ctx.write_state();
         ctx.set_build_deadline();
         let deadline = ctx.build_deadline.expect("the deadline was just set");
         match download::all(ctx, deadline) {

@@ -30,8 +30,9 @@ if [ "${#files[@]}" -eq 0 ]; then
 fi
 
 # One dpkg -i installs the whole list: dpkg resolves the dependencies between
-# the packages itself within this single pass.
-if ! dpkg -i "${files[@]}" > "${DPKG_LOG}" 2>&1; then
+# the packages itself within this single pass. The container filesystem is
+# ephemeral, so per-file fsync is unnecessary.
+if ! dpkg -i --force-unsafe-io "${files[@]}" > "${DPKG_LOG}" 2>&1; then
     echo "install-build-kit: dpkg -i failed; tail of ${DPKG_LOG}:" >&2
     tail -n 20 "${DPKG_LOG}" >&2 || true
     exit 1
