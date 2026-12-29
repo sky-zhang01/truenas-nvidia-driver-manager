@@ -29,13 +29,14 @@ import {
 } from "../dom.js";
 import type { App } from "../main.js";
 import { message } from "../messages.js";
-import { catalogHelpKey, conflict, fileTooLarge, filterVersions, gpuLabel, queryObjectKey, versionFormatOk } from "../rules.js";
+import { catalogHelpKey, conflict, fileTooLarge, filterVersions, gpuLabel, queryObjectKey, versionFormatOk, type GpuFilterResult } from "../rules.js";
 import { deriveUploadSlots, rejectionSlot, sortUploadFiles, uploadRejectionKey } from "../upload-slots.js";
 import { closeDialog, openDialog, makeDialog } from "../dialog.js";
 import { armUpdateCheckStatus, openCheckDialog, openConfirmDialog, renderPlanError } from "./plan.js";
 import { runPlanFlow } from "../plan-flow.js";
 import { guardSignedIn } from "../session-view.js";
 import { publishUploadUnlock, unlockChoiceNode, versionOptionText, type UnlockChoice } from "../gpu-unlock.js";
+import { nvregAllowsGpuFirmware, nvregChoiceNode, nvregPayload, type NvregChoice } from "../nvreg.js";
 import { uploadContinueReason } from "../upload-continue.js";
 
 // A failed login-status read cannot authorize writes using an earlier result.
@@ -150,6 +151,7 @@ export function renderUpdate(app: App, container: HTMLElement): void {
     const selected = new Set<string>();
     if (gpus.length === 1 && gpus[0]) selected.add(gpus[0].address);
     const unlock: UnlockChoice = { on: false };
+    const nvreg: NvregChoice = { values: {} };
     let chosen: string | null = null;
     let otherVersion = false;
     let enteredVersion = "";
@@ -258,24 +260,32 @@ export function renderUpdate(app: App, container: HTMLElement): void {
       for (const u of versions.unreadable ?? []) {
         describe.append(queryFailed(queryObjectKey(u.object), u.reason, u.raw ?? null, lang));
       }
-      refreshButton();
+      refreshButton(filtered);
     };
 
     const mountUnlock = (): void => {
       selectArea.querySelector("#gpu-unlock-area")?.remove();
-      if (gpus.length === 0) return;
-      selectArea.append(unlockChoiceNode(lang, selectedGpus(), unlock, "", undefined, versions.gpu_unlock_versions, chosen));
+      if (gpus.length > 0) {
+        selectArea.append(unlockChoiceNode(lang, selectedGpus(), unlock, "", undefined, versions.gpu_unlock_versions, chosen));
+      }
+      selectArea.querySelector("#nvreg-area")?.remove();
+      selectArea.append(nvregChoiceNode(lang, selectedGpus(), nvreg, chosen, ""));
     };
 
-    const refreshButton = (): void => {
+    let lastFiltered: GpuFilterResult | null = null;
+    const refreshButton = (cachedFiltered?: GpuFilterResult): void => {
       mountUnlock();
-      const filtered = filterVersions(
-        versions.items.map((i) => i.version),
-        versions.open_unbuildable,
-        versions.unreadable ?? [],
-        gpus,
-        [...selected],
-      );
+      const filtered =
+        cachedFiltered ??
+        lastFiltered ??
+        filterVersions(
+          versions.items.map((i) => i.version),
+          versions.open_unbuildable,
+          versions.unreadable ?? [],
+          gpus,
+          [...selected],
+        );
+      lastFiltered = filtered;
       const blockedCount = (app.login.update_blocked ?? []).length;
       const readFailed = loginReadFailed(app);
       const noneSelected = filtered.noneSelected;
@@ -399,7 +409,19 @@ export function renderUpdate(app: App, container: HTMLElement): void {
       });
     };
     updateBtn.addEventListener("click", () => {
-      if (chosen !== null) runPlan({ kind: "official", version: chosen, gpus: [...selected], gpu_unlock: unlock.on });
+      if (chosen !== null) {
+        if (!nvregAllowsGpuFirmware(selectedGpus(), chosen)) {
+          delete nvreg.values.NVreg_EnableGpuFirmware;
+        }
+        const nvregParams = nvregPayload(nvreg);
+        runPlan({
+          kind: "official",
+          version: chosen,
+          gpus: [...selected],
+          gpu_unlock: unlock.on,
+          ...(nvregParams ? { nvreg: nvregParams } : {}),
+        });
+      }
     });
 
     uploadBtn.addEventListener("click", () => {
@@ -429,6 +451,17 @@ function uploadInstallVersion(fileVersion: string | null, downloadVersion: strin
   return versionFormatOk(downloadVersion) ? downloadVersion : null;
 }
 
+// Once an installer file is present, NVreg eligibility follows only the upload model's confirmed
+// driver version (including null when undecided or invalid), never the download-link selector.
+function uploadNvregVersion(
+  hasInstaller: boolean,
+  confirmedVersion: string | null,
+  downloadVersion: string,
+): string | null {
+  if (hasInstaller) return confirmedVersion;
+  return versionFormatOk(downloadVersion) ? downloadVersion : null;
+}
+
 function openUploadDialog(
   app: App,
   versions: VersionsResponse,
@@ -448,6 +481,7 @@ function openUploadDialog(
   let toolkitFallback = false;
   let downloadVersion = initialDownloadVersion ?? "";
   const uploadUnlock: UnlockChoice = { on: unlock.on };
+  const uploadNvreg: NvregChoice = { values: {} };
   let downloadOther = downloadVersion !== "" && !versions.items.some((v) => v.version === downloadVersion);
   let uploadAbort: AbortController | null = null;
   let batchIndex = 0;
@@ -558,13 +592,17 @@ function openUploadDialog(
     const group = gpuSelection(app, gpus, selected, () => { rebuildGpu(); refreshFooter(); onSelectionChange(); }, "upload-");
     if (group) gpuArea.append(group);
     clear(unlockArea);
+    const m = model();
+    const uploadVersion = uploadInstallVersion(state.version, downloadVersion);
+    const nvregVersion = uploadNvregVersion(m.versionMode !== "missing", m.driverVersion, downloadVersion);
     if (gpus.length > 0) {
       unlockArea.append(unlockChoiceNode(
         lang, selectedGpus(), uploadUnlock, "upload-",
         () => publishUploadUnlock(uploadUnlock, unlock, onSelectionChange),
-        versions.gpu_unlock_versions, uploadInstallVersion(state.version, downloadVersion),
+        versions.gpu_unlock_versions, uploadVersion,
       ));
     }
+    unlockArea.append(nvregChoiceNode(lang, selectedGpus(), uploadNvreg, nvregVersion, "upload-"));
     if (conflict(selectedGpus())) conclusionBox.append(renderNotice("catalog.no_usable_version", {}, lang, { role: "none", class: "conclusion" }));
     if (active) document.getElementById(active)?.focus();
   };
@@ -624,6 +662,12 @@ function openUploadDialog(
     const b = el("button", { type: "button", text: text("upload.replace"), disabled: state.busy || checking || groupReadFailed });
     b.addEventListener("click", () => files.click()); return b;
   };
+  const setUploadVersion = (nextVersion: string | null, focusId?: string): void => {
+    state.version = nextVersion;
+    rebuildSummary();
+    rebuildGpu();
+    if (focusId) document.getElementById(focusId)?.focus();
+  };
   const rebuildSummary = (): void => {
     const focusId = document.activeElement instanceof HTMLElement && summaryBox.contains(document.activeElement) ? document.activeElement.id : "";
     clear(summaryBox); clear(unusedBox);
@@ -665,7 +709,7 @@ function openUploadDialog(
           const fs = el("fieldset"); fs.append(el("legend", { text: text("upload.version.choose") }));
           for (const c of candidates) {
             const radio = el("input", { id: `version-${c}`, type: "radio", name: "upload-version", value: c, checked: state.version === c });
-            radio.addEventListener("change", () => { state.version = c; rebuildSummary(); document.getElementById(`version-${c}`)?.focus(); });
+            radio.addEventListener("change", () => setUploadVersion(c, `version-${c}`));
             fs.append(el("div", { class: "version-option" }, [radio, el("label", { for: radio.id, text: c })]));
           }
           li.append(fs);
@@ -677,8 +721,9 @@ function openUploadDialog(
           input.setAttribute("aria-invalid", String(!!invalid.textContent));
           input.addEventListener("input", () => {
             const start = input.selectionStart; const end = input.selectionEnd;
-            state.version = input.value || null; uploadManualVersion.value = state.version;
-            rebuildSummary();
+            const nextVersion = input.value || null;
+            uploadManualVersion.value = nextVersion;
+            setUploadVersion(nextVersion, input.id);
             const replacement = document.getElementById(input.id);
             if (replacement instanceof HTMLInputElement && start !== null && end !== null) replacement.setSelectionRange(start, end);
           });
@@ -692,7 +737,7 @@ function openUploadDialog(
         if (shownProblems.has(identity)) continue;
         shownProblems.add(identity);
         if (slot.id === "run" && ["upload.version.choose", "upload.version.enter"].includes(p.key)) continue;
-        li.append(el("p", { class: "upload-slot-error", text: text(p.key, { ...p.params, pinned: toolkitVersion ?? "1.20.1-1" }) }));
+        li.append(el("p", { class: "upload-slot-error", text: text(p.key, { ...p.params, pinned: toolkitVersion ?? "1.20.3-1" }) }));
       }
       for (const r of rejections.filter((r) => r.slot === slot.id)) li.append(el("p", { class: "upload-slot-error", text: text(r.key, r.params) }), chooseAgain());
       list.append(li);
@@ -715,15 +760,40 @@ function openUploadDialog(
     rebuildLinks(); rebuildMismatch(); refreshFooter();
     if (focusId) document.getElementById(focusId)?.focus();
   };
+  let progressEls: {
+    file: File;
+    bar: HTMLProgressElement;
+    bytes: HTMLElement;
+  } | null = null;
   const rebuildProgress = (): void => {
+    if (!state.busy || !currentFile) {
+      progressEls = null;
+      clear(progressBox);
+      return;
+    }
+    const statusText = reading
+      ? text("upload.reading")
+      : text("upload.progress.bytes", {
+          done: formatSize(sent),
+          total: formatSize(currentFile.size),
+        });
+    if (progressEls && progressEls.file === currentFile && progressEls.bar.isConnected) {
+      if (reading) progressEls.bar.removeAttribute("value");
+      else progressEls.bar.value = sent;
+      if (progressEls.bytes.textContent !== statusText) {
+        progressEls.bytes.textContent = statusText;
+      }
+      return;
+    }
     clear(progressBox);
-    if (!state.busy || !currentFile) return;
     progressBox.append(el("p", { text: text("upload.progress.overall", { n: batchIndex, total: batchTotal, file_name: currentFile.name }) }));
     const progress = el("progress", { max: String(currentFile.size || 1) });
     progress.setAttribute("aria-label", text("upload.progress.label"));
     if (!reading) progress.value = sent;
-    progressBox.append(progress, el("p", { class: "hint", text: reading ? text("upload.reading") : text("upload.progress.bytes", { done: formatSize(sent), total: formatSize(currentFile.size) }) }));
+    const bytes = el("p", { class: "hint", text: statusText });
+    progressBox.append(progress, bytes);
     if (currentFile.size > 10 * 1024 * 1024) progressBox.append(el("p", { class: "hint", text: text("upload.big_file") }));
+    progressEls = { file: currentFile, bar: progress, bytes };
   };
   const loadGroup = async (): Promise<void> => {
     loading = true; refreshFooter();
@@ -779,6 +849,7 @@ function openUploadDialog(
           } else showError(err);
         }
         rebuildSummary();
+        rebuildGpu();
       }
     } catch (err) { if (dlg.isConnected) showError(err); }
     finally {
@@ -836,8 +907,19 @@ function openUploadDialog(
     // Keep the footer in place while the waiting list scrolls inside the body.
     body.style.maxHeight = `${body.getBoundingClientRect().height}px`;
     const stop = armUpdateCheckStatus(updateBtn, lang, app, undefined, false, body);
+    if (!nvregAllowsGpuFirmware(selectedGpus(), model().driverVersion)) {
+      delete uploadNvreg.values.NVreg_EnableGpuFirmware;
+    }
+    const uploadNvregParams = nvregPayload(uploadNvreg);
     void runPlanFlow({
-      source: { kind: "upload", group_id: state.group.group_id, version: state.version, gpus: [...selected], gpu_unlock: uploadUnlock.on },
+      source: {
+        kind: "upload",
+        group_id: state.group.group_id,
+        version: state.version,
+        gpus: [...selected],
+        gpu_unlock: uploadUnlock.on,
+        ...(uploadNvregParams ? { nvreg: uploadNvregParams } : {}),
+      },
       owns: () => dlg.isConnected,
       orphanedReady: (planId) => { void cancelPlan(planId).catch(() => {}); },
       ready: (res) => {

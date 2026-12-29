@@ -78,9 +78,281 @@ export const MESSAGES: Record<string, Message> = {
     "zh": "更新前的设置未能保存",
     "en": "the previous settings could not be saved",
   },
+  "gpu.settings.reason.unsupported_architecture": {
+    "zh": "显卡架构不支持该锁定项",
+    "en": "GPU architecture does not support this clock lock",
+  },
   "gpu.settings.reason.unknown": {
     "zh": "原因未知",
     "en": "reason unknown",
+  },
+  "gpu.settings.gpu_clocks": {
+    "zh": "{gpu}的核心频率锁定（{range} MHz）",
+    "en": "GPU clock lock ({range} MHz) on {gpu}",
+  },
+  "gpu.settings.gpu_clocks_unknown": {
+    "zh": "{gpu}的核心频率锁定",
+    "en": "GPU clock lock on {gpu}",
+  },
+  "gpu.settings.memory_clocks": {
+    "zh": "{gpu}的显存频率锁定（{range} MHz）",
+    "en": "memory clock lock ({range} MHz) on {gpu}",
+  },
+  "gpu.settings.memory_clocks_unknown": {
+    "zh": "{gpu}的显存频率锁定",
+    "en": "memory clock lock on {gpu}",
+  },
+  "gpu.settings.policy_unreadable": {
+    "zh": "显卡持久化策略文件无法读取（{reason}）。",
+    "en": "Persistent GPU policy file could not be read ({reason}).",
+  },
+  "nav.gpu_policy": {
+    "zh": "显卡策略",
+    "en": "GPU policy",
+  },
+  "gpu_policy.intro": {
+    "zh": "按 PCI 总线地址把无头 `nvidia-smi` 策略保存在 `/var/lib/nvm`，容器启动以及换驱动或恢复原版通过检查后自动应用。风扇控制交由服务器 BMC/IPMI 管理。",
+    "en": "Saves headless `nvidia-smi` settings per PCI bus address under `/var/lib/nvm`. Policies apply once at container startup and after a verified driver swap or restore. Fan control stays with host BMC/IPMI.",
+  },
+  "gpu_policy.apply_all": {
+    "zh": "应用已保存策略",
+    "en": "Apply saved policy",
+  },
+  "gpu_policy.reset_all": {
+    "zh": "恢复全部默认设置",
+    "en": "Reset all GPUs",
+  },
+  "gpu_policy.refresh": {
+    "zh": "刷新状态",
+    "en": "Refresh",
+  },
+  "gpu_policy.empty": {
+    "zh": "当前没有检测到可用显卡，也没有已保存的显卡策略。",
+    "en": "No live GPUs were detected and no GPU policies are saved.",
+  },
+  "gpu_policy.offline_badge": {
+    "zh": "当前未在线",
+    "en": "Offline",
+  },
+  "gpu_policy.compute_cap": {
+    "zh": "计算能力 {cap}",
+    "en": "Compute capability {cap}",
+  },
+  "gpu_policy.compute_cap_unknown": {
+    "zh": "计算能力未知",
+    "en": "Compute capability unknown",
+  },
+  "gpu_policy.live.persistence": {
+    "zh": "当前持久模式",
+    "en": "Live persistence mode",
+  },
+  "gpu_policy.live.power": {
+    "zh": "当前功耗上限",
+    "en": "Live power limit",
+  },
+  "gpu_policy.live.gpu_clock": {
+    "zh": "当前核心频率",
+    "en": "Live GPU clock",
+  },
+  "gpu_policy.live.mem_clock": {
+    "zh": "当前显存频率",
+    "en": "Live memory clock",
+  },
+  "gpu_policy.value.enabled": {
+    "zh": "已开启",
+    "en": "Enabled",
+  },
+  "gpu_policy.value.disabled": {
+    "zh": "已关闭",
+    "en": "Disabled",
+  },
+  "gpu_policy.value.unavailable": {
+    "zh": "不可用",
+    "en": "Unavailable",
+  },
+  "gpu_policy.value.power_detail": {
+    "zh": "{current} W（默认 {default} W，允许 {min}-{max} W）",
+    "en": "{current} W (default {default} W, allowed {min}-{max} W)",
+  },
+  "gpu_policy.value.clock_detail": {
+    "zh": "{current} MHz（上限 {max} MHz）",
+    "en": "{current} MHz (max {max} MHz)",
+  },
+  "gpu_policy.field.persistence": {
+    "zh": "持久模式（`-pm`）",
+    "en": "Persistence mode (`-pm`)",
+  },
+  "gpu_policy.option.unmanaged": {
+    "zh": "不接管",
+    "en": "Unmanaged",
+  },
+  "gpu_policy.option.on": {
+    "zh": "开启（1）",
+    "en": "Enabled (1)",
+  },
+  "gpu_policy.option.off": {
+    "zh": "关闭（0）",
+    "en": "Disabled (0)",
+  },
+  "gpu_policy.field.power": {
+    "zh": "功耗上限（W，`-pl`）",
+    "en": "Power limit (W, `-pl`)",
+  },
+  "gpu_policy.hint.power_range": {
+    "zh": "留空表示不接管；驱动允许范围 {min}-{max} W。",
+    "en": "Leave blank to leave unmanaged; driver allows {min}-{max} W.",
+  },
+  "gpu_policy.hint.power_plain": {
+    "zh": "留空表示不接管；填写正十进制瓦数。",
+    "en": "Leave blank to leave unmanaged; enter positive decimal watts.",
+  },
+  "gpu_policy.field.gpu_min": {
+    "zh": "核心锁频下限（MHz，`-lgc`）",
+    "en": "GPU locked clock min (MHz, `-lgc`)",
+  },
+  "gpu_policy.field.gpu_max": {
+    "zh": "核心锁频上限（MHz，`-lgc`）",
+    "en": "GPU locked clock max (MHz, `-lgc`)",
+  },
+  "gpu_policy.field.mem_min": {
+    "zh": "显存锁频下限（MHz，`-lmc`）",
+    "en": "Memory locked clock min (MHz, `-lmc`)",
+  },
+  "gpu_policy.field.mem_max": {
+    "zh": "显存锁频上限（MHz，`-lmc`）",
+    "en": "Memory locked clock max (MHz, `-lmc`)",
+  },
+  "gpu_policy.hint.gpu_clock_range": {
+    "zh": "需要 Volta 及以上架构；下限填 0 允许空闲降频，最高 {max} MHz。",
+    "en": "Requires Volta or newer; min 0 allows idle downclocking, up to {max} MHz.",
+  },
+  "gpu_policy.hint.gpu_clock_unsupported": {
+    "zh": "当前显卡架构不支持核心锁频（需要 Volta 及以上，SM 7.0+）。",
+    "en": "GPU clock locking is unavailable on this architecture (requires Volta+, SM 7.0+).",
+  },
+  "gpu_policy.hint.mem_clock_range": {
+    "zh": "需要 Ampere 及以上架构；下限填 0 允许空闲降频，最高 {max} MHz。",
+    "en": "Requires Ampere or newer; min 0 allows idle downclocking, up to {max} MHz.",
+  },
+  "gpu_policy.hint.mem_clock_unsupported": {
+    "zh": "当前显卡架构不支持显存锁频（需要 Ampere 及以上，SM 8.0+）。",
+    "en": "Memory clock locking is unavailable on this architecture (requires Ampere+, SM 8.0+).",
+  },
+  "gpu_policy.hint.arch_unknown": {
+    "zh": "无法读取计算能力，锁频输入已禁用。",
+    "en": "Compute capability could not be read; clock lock inputs are disabled.",
+  },
+  "gpu_policy.save_apply": {
+    "zh": "保存并应用",
+    "en": "Save and apply",
+  },
+  "gpu_policy.save_only": {
+    "zh": "仅保存策略",
+    "en": "Save only",
+  },
+  "gpu_policy.reset_gpu": {
+    "zh": "恢复此卡默认",
+    "en": "Reset GPU",
+  },
+  "gpu_policy.clear_gpu": {
+    "zh": "清除已保存策略",
+    "en": "Clear saved policy",
+  },
+  "gpu_policy.clear_corrupt": {
+    "zh": "清空损坏的策略文件",
+    "en": "Clear unreadable policy file",
+  },
+  "gpu_policy.clear_corrupt_confirm": {
+    "zh": "title|清空损坏的策略文件\nbody|这会把 `/var/lib/nvm/manager/gpu-policy.json` 重置为空策略，同时恢复在线显卡的默认设置。",
+    "en": "title|Clear unreadable policy file\nbody|This replaces `/var/lib/nvm/manager/gpu-policy.json` with an empty policy and resets live GPU settings to defaults.",
+  },
+  "gpu_policy.saved": {
+    "zh": "info|已保存显卡策略。",
+    "en": "info|GPU policy saved.",
+  },
+  "gpu_policy.applied_ok": {
+    "zh": "info|策略操作已完成：{items}。",
+    "en": "info|Policy action completed: {items}.",
+  },
+  "gpu_policy.applied_partial": {
+    "zh": "warning|部分设置未能应用：{items}。",
+    "en": "warning|Some settings could not be applied: {items}.",
+  },
+  "gpu_policy.nothing_applied": {
+    "zh": "info|没有需要更改的策略项。",
+    "en": "info|No policy changes were required.",
+  },
+  "gpu_policy.file_cleared": {
+    "zh": "info|已清除已保存的显卡策略文件。",
+    "en": "info|Cleared the saved GPU policy file.",
+  },
+  "gpu_policy.reset_failed": {
+    "zh": "error|恢复显卡默认设置失败：{reason}。",
+    "en": "error|Could not reset GPU settings to defaults: {reason}.",
+  },
+  "gpu_policy.item.persistence": {
+    "zh": "持久模式",
+    "en": "persistence mode",
+  },
+  "gpu_policy.item.power": {
+    "zh": "功耗上限",
+    "en": "power limit",
+  },
+  "gpu_policy.item.gpu_clocks": {
+    "zh": "核心锁频",
+    "en": "GPU locked clocks",
+  },
+  "gpu_policy.item.memory_clocks": {
+    "zh": "显存锁频",
+    "en": "memory locked clocks",
+  },
+  "gpu_policy.status.applied": {
+    "zh": "{item}已应用",
+    "en": "{item} applied",
+  },
+  "gpu_policy.status.reset": {
+    "zh": "{item}已恢复默认",
+    "en": "{item} reset",
+  },
+  "gpu_policy.status.already_matched": {
+    "zh": "{item}已一致",
+    "en": "{item} already matched",
+  },
+  "gpu_policy.status.could_not_apply": {
+    "zh": "{item}失败（{reason}）",
+    "en": "{item} failed ({reason})",
+  },
+  "gpu_policy.unreadable": {
+    "zh": "error|无法读取策略文件（{reason}）。为避免覆盖其他显卡配置，已阻止自动写入；确认后可清空策略文件恢复。",
+    "en": "error|The GPU policy file could not be read ({reason}). Automatic writes are paused; clear the file after confirmation to recover.",
+  },
+  "gpu_policy.invalid": {
+    "zh": "error|策略参数无效（字段：{field}）。功耗上限须为正十进制数，锁频须同时填写上下限且满足 0 <= 下限 <= 上限 <= 100000（上限 >= 1）。",
+    "en": "error|Invalid policy value (field: {field}). Power limit must be a positive decimal and clock locks require both min and max with 0 <= min <= max <= 100000 and max >= 1.",
+  },
+  "gpu_policy.out_of_range": {
+    "zh": "error|策略值超出当前显卡驱动允许范围（字段：{field}）。",
+    "en": "error|Policy value is outside the current driver range (field: {field}).",
+  },
+  "gpu_policy.unsupported_architecture": {
+    "zh": "error|当前显卡架构不支持所选锁频项（字段：{field}）。",
+    "en": "error|The GPU architecture does not support the selected clock lock (field: {field}).",
+  },
+  "gpu_policy.task_running": {
+    "zh": "error|当前有驱动任务正在运行或状态不可读，暂时不能对显卡执行写入操作。",
+    "en": "error|A driver task is active or unreadable; live GPU writes are blocked until it finishes.",
+  },
+  "gpu_policy.startup_blocked": {
+    "zh": "error|容器启动检查未通过（缺少主机命名空间访问），无法对主机显卡执行写入操作。",
+    "en": "error|Startup host access check failed; live GPU writes are unavailable.",
+  },
+  "gpu_policy.unsaved": {
+    "zh": "error|无法保存策略文件（{reason}）。",
+    "en": "error|Could not save the GPU policy file ({reason}).",
+  },
+  "gpu_policy.query_object": {
+    "zh": "显卡策略与实时状态",
+    "en": "GPU policy and live state",
   },
   "log.gpu_settings_snapshot": {
     "zh": "已记录更新前的显卡设置。",
@@ -729,6 +1001,10 @@ export const MESSAGES: Record<string, Message> = {
   "reason.startup_check_failed": {
     "zh": "启动检查未通过，无法读取主机",
     "en": "the startup checks did not pass, so the host cannot be read",
+  },
+  "reason.task_running": {
+    "zh": "有驱动任务正在运行",
+    "en": "a driver task is running",
   },
 
   "host.rw_mount_leftover": {
@@ -3525,6 +3801,163 @@ export const MESSAGES: Record<string, Message> = {
   "upload.rejected": {
     "zh": "error|上传已停止：{file_name} 未被接收，已写入的部分已删除。",
     "en": "error|Upload stopped: {file_name} was not accepted; the part already written has been deleted.",
+  },
+
+  "build.nvreg_install_failed": {
+    "zh": "没能把内核模块参数配置装进驱动",
+    "en": "the kernel module parameter configuration could not be added to the driver",
+  },
+  "build.artifact.nvreg_files": {
+    "zh": "构建出的驱动里，内核模块参数配置缺失或内容不符",
+    "en": "in the built driver, the kernel module parameter configuration is missing or does not match",
+  },
+  "build.artifact.nvreg_unexpected": {
+    "zh": "未配置内核模块参数，构建出的驱动里却包含参数配置文件",
+    "en": "the built driver contains a kernel module parameter configuration although none was requested",
+  },
+  "log.build_step.nvreg_install": {
+    "zh": "装入内核模块参数配置",
+    "en": "adding the kernel module parameter configuration",
+  },
+  "plan.source_invalid.nvreg_proprietary_only": {
+    "zh": "error|NVreg_EnableGpuFirmware 仅适用于闭源内核模块构建。",
+    "en": "error|NVreg_EnableGpuFirmware is only available for proprietary kernel-module builds.",
+  },
+  "confirm.nvreg": {
+    "zh": "内核模块参数：{params}。将在驱动切换后核对生效值，不符时自动换回原版驱动。",
+    "en": "Kernel module parameters: {params}. Active values are verified after the driver switch; a mismatch restores the saved original driver automatically.",
+  },
+  "confirm.nvreg_rebar_bios": {
+    "zh": "启用 NVreg_EnableResizableBar 需要主板 BIOS 开启 Above 4G Decoding 与 Resizable BAR。",
+    "en": "Enabling NVreg_EnableResizableBar requires Above 4G Decoding and Resizable BAR in the motherboard BIOS.",
+  },
+  "confirm.nvreg_dpm_pr3": {
+    "zh": "配置 NVreg_DynamicPowerManagement 时，缺少 ACPI _PR3 支持的服务器主板会退化为 NEVER。",
+    "en": "With NVreg_DynamicPowerManagement set, server boards without ACPI _PR3 support degrade to NEVER.",
+  },
+  "check.item.nvreg": {
+    "zh": "内核模块参数（NVreg_*）",
+    "en": "kernel module parameters (NVreg_*)",
+  },
+  "check.observed.nvreg": {
+    "zh": "{values}",
+    "en": "{values}",
+  },
+  "check.expected.nvreg": {
+    "zh": "{values}",
+    "en": "{values}",
+  },
+  "query.object.nvreg": {
+    "zh": "内核模块参数配置",
+    "en": "Kernel module parameter configuration",
+  },
+  "home.nvreg": {
+    "zh": "内核模块参数",
+    "en": "Kernel module parameters",
+  },
+  "home.nvreg.matched": {
+    "zh": "{name} = {configured}（已生效：{active}）",
+    "en": "{name} = {configured} (active: {active})",
+  },
+  "home.nvreg.mismatch": {
+    "zh": "{name} = {configured}（当前值：{active}，与配置不符）",
+    "en": "{name} = {configured} (active: {active}, does not match configuration)",
+  },
+  "home.nvreg.not_loaded": {
+    "zh": "{name} = {configured}（驱动未加载）",
+    "en": "{name} = {configured} (driver not loaded)",
+  },
+  "home.nvreg.unknown": {
+    "zh": "{name} = {configured}（当前值：UNKNOWN，{reason}）",
+    "en": "{name} = {configured} (active: UNKNOWN, {reason})",
+  },
+  "drivers.source.nvreg": {
+    "zh": "含内核模块参数",
+    "en": "with NVreg parameters",
+  },
+  "update.nvreg.legend": {
+    "zh": "内核模块参数（NVreg_*）",
+    "en": "Kernel module parameters (NVreg_*)",
+  },
+  "update.nvreg.summary": {
+    "zh": "仅开放 4 项安全白名单参数，默认保持驱动缺省值。",
+    "en": "Only 4 safe whitelisted parameters are available; leave unset to use driver defaults.",
+  },
+  "update.nvreg.default": {
+    "zh": "驱动默认（不设置）",
+    "en": "Driver default (unset)",
+  },
+  "update.nvreg.rebar": {
+    "zh": "NVreg_EnableResizableBar（启用 Resizable BAR）",
+    "en": "NVreg_EnableResizableBar (Enable Resizable BAR)",
+  },
+  "update.nvreg.rebar.0": {
+    "zh": "0（关闭）",
+    "en": "0 (Disabled)",
+  },
+  "update.nvreg.rebar.1": {
+    "zh": "1（开启）",
+    "en": "1 (Enabled)",
+  },
+  "update.nvreg.rebar.hint": {
+    "zh": "需要主板 BIOS 开启 Above 4G Decoding 与 Resizable BAR。",
+    "en": "Requires Above 4G Decoding and Resizable BAR enabled in motherboard BIOS.",
+  },
+  "update.nvreg.dpm": {
+    "zh": "NVreg_DynamicPowerManagement（动态电源管理）",
+    "en": "NVreg_DynamicPowerManagement (Dynamic power management)",
+  },
+  "update.nvreg.dpm.0": {
+    "zh": "0（NEVER，关闭）",
+    "en": "0 (NEVER)",
+  },
+  "update.nvreg.dpm.1": {
+    "zh": "1（COARSE，粗粒度）",
+    "en": "1 (COARSE)",
+  },
+  "update.nvreg.dpm.2": {
+    "zh": "2（FINE，细粒度）",
+    "en": "2 (FINE)",
+  },
+  "update.nvreg.dpm.3": {
+    "zh": "3（DEFAULT，驱动默认策略）",
+    "en": "3 (DEFAULT)",
+  },
+  "update.nvreg.dpm.hint": {
+    "zh": "缺少 ACPI _PR3 支持的服务器主板会退化为 NEVER。",
+    "en": "Server boards without ACPI _PR3 support degrade to NEVER.",
+  },
+  "update.nvreg.stream_mem_ops": {
+    "zh": "NVreg_EnableStreamMemOPs（启用 Stream Memory Operations）",
+    "en": "NVreg_EnableStreamMemOPs (Enable Stream Memory Operations)",
+  },
+  "update.nvreg.stream_mem_ops.0": {
+    "zh": "0（关闭）",
+    "en": "0 (Disabled)",
+  },
+  "update.nvreg.stream_mem_ops.1": {
+    "zh": "1（开启）",
+    "en": "1 (Enabled)",
+  },
+  "update.nvreg.gpu_firmware": {
+    "zh": "NVreg_EnableGpuFirmware（GSP 固件开关，仅闭源模块）",
+    "en": "NVreg_EnableGpuFirmware (GSP firmware toggle, proprietary only)",
+  },
+  "update.nvreg.gpu_firmware.0": {
+    "zh": "0（关闭）",
+    "en": "0 (Disabled)",
+  },
+  "update.nvreg.gpu_firmware.1": {
+    "zh": "1（开启）",
+    "en": "1 (Enabled)",
+  },
+  "update.nvreg.gpu_firmware.hint": {
+    "zh": "仅闭源内核模块构建可用；开源内核模块会强制启用 GSP 固件并忽略 0。",
+    "en": "Only available for proprietary kernel-module builds; open kernel modules force GSP firmware on and ignore 0.",
+  },
+  "update.nvreg.gpu_firmware.unavailable": {
+    "zh": "当前所选显卡或版本不会构建闭源内核模块，此项已禁用。",
+    "en": "Disabled because the selected GPUs or version do not build proprietary kernel modules.",
   },
 
 };

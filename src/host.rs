@@ -105,6 +105,31 @@ impl Exit {
         matches!(self, Exit::Code(0))
     }
 
+    /// Classify a non-zero exit into its `(key, params)` reason fields.
+    pub fn reason_parts(self, timeout: Duration) -> (&'static str, serde_json::Value) {
+        match self {
+            Exit::TimedOut => (
+                crate::codes::REASON_TIMED_OUT,
+                serde_json::json!({ "seconds": timeout.as_secs() }),
+            ),
+            Exit::SpawnFailed => (crate::codes::REASON_SPAWN_FAILED, serde_json::json!({})),
+            Exit::Code(code) => (
+                crate::codes::REASON_EXIT_STATUS,
+                serde_json::json!({ "code": code }),
+            ),
+            Exit::Signal(signal) => (
+                crate::codes::REASON_SIGNAL,
+                serde_json::json!({ "signal": signal }),
+            ),
+        }
+    }
+
+    /// Classify a non-zero exit into a stored `ReasonValue`.
+    pub fn reason_value(self, timeout: Duration) -> crate::task_state::ReasonValue {
+        let (key, params) = self.reason_parts(timeout);
+        crate::task_state::ReasonValue::new(key, params)
+    }
+
     /// The `{"code": …}` / `{"signal": …}` / `{"timed_out": true}` / `{"spawn_failed": true}`
     /// shape of state files.
     pub fn to_json(self) -> serde_json::Value {
@@ -313,6 +338,57 @@ pub trait Host: Send + Sync {
             io::ErrorKind::Unsupported,
             "this host cannot hold a cross-process lock",
         ))
+    }
+
+    /// Open a cooperative lock owned by an external host service (such as TrueNAS
+    /// middleware's `/run/middleware/rootfs-protection.lock`). Returns `Ok(None)` when
+    /// the parent directory does not exist on this host.
+    fn open_cooperative_lock(
+        &self,
+        _host_path: &Path,
+    ) -> io::Result<Option<Box<dyn HostLock + Send>>> {
+        Ok(None)
+    }
+}
+
+/// Acquire a cooperative host lock with bounded polling against `wait_limit`
+/// (and `deadline`, when earlier). Returns `Ok(None)` when the lock's parent
+/// directory does not exist on this host.
+pub fn acquire_cooperative_lock(
+    h: &dyn Host,
+    host_path: &Path,
+    wait_limit: Duration,
+    deadline: Option<Instant>,
+) -> Result<Option<Box<dyn HostLock + Send>>, String> {
+    let label = host_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("cooperative lock");
+    let Some(mut lock) = h
+        .open_cooperative_lock(host_path)
+        .map_err(|e| format!("{label}: {e}"))?
+    else {
+        return Ok(None);
+    };
+    let mut limit = h.now() + wait_limit;
+    if let Some(d) = deadline {
+        if d < limit {
+            limit = d;
+        }
+    }
+    loop {
+        match lock.try_acquire() {
+            Ok(true) => return Ok(Some(lock)),
+            Ok(false) => {
+                let now = h.now();
+                if now >= limit {
+                    return Err(format!("{label} is busy"));
+                }
+                let step = Duration::from_millis(100).min(limit - now);
+                h.wait(step);
+            }
+            Err(e) => return Err(format!("{label}: {e}")),
+        }
     }
 }
 
@@ -653,8 +729,14 @@ fn run_monitored(
         rx.as_ref(),
         &mut w,
     );
-    let stdout = stdout_all.lock().map(|v| v.clone()).unwrap_or_default();
-    let stderr = stderr_all.lock().map(|v| v.clone()).unwrap_or_default();
+    let stdout = stdout_all
+        .lock()
+        .map(|mut v| std::mem::take(&mut *v))
+        .unwrap_or_default();
+    let stderr = stderr_all
+        .lock()
+        .map(|mut v| std::mem::take(&mut *v))
+        .unwrap_or_default();
     let exit = if forced { Exit::TimedOut } else { exit };
     Output {
         exit,
@@ -890,6 +972,56 @@ fn open_lock_real(process_path: &Path, mode: u32) -> io::Result<Box<dyn HostLock
     Ok(Box::new(FileLock { file, held: false }))
 }
 
+fn open_cooperative_lock_real(process_path: &Path) -> io::Result<Option<Box<dyn HostLock + Send>>> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let Some(parent) = process_path.parent() else {
+        return Ok(None);
+    };
+    match std::fs::symlink_metadata(parent) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the cooperative lock parent is not a directory",
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    // TrueNAS middleware opens rootfs-protection.lock via Python `open(..., "w")`
+    // under default umask 0o022 (mode 0o644), so forbid group/world write bits while
+    // allowing world-readable mode.
+    options
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW);
+    let file = options.open(process_path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the lock path is not a regular file",
+        ));
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the lock file is writable by group or others",
+        ));
+    }
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the lock file belongs to another user",
+        ));
+    }
+    Ok(Some(Box::new(FileLock { file, held: false })))
+}
+
 /// The production host: one type with the one switch that really differs
 /// between the two processes. The web process reads host files through
 /// `/proc/1/root` and runs host commands through its own namespace mode,
@@ -1043,6 +1175,17 @@ impl Host for RealHost {
             open_lock_real(&self.view(host_path), mode)
         } else {
             open_lock_real(host_path, mode)
+        }
+    }
+
+    fn open_cooperative_lock(
+        &self,
+        host_path: &Path,
+    ) -> io::Result<Option<Box<dyn HostLock + Send>>> {
+        if self.in_container {
+            open_cooperative_lock_real(&self.view(host_path))
+        } else {
+            open_cooperative_lock_real(host_path)
         }
     }
 }
@@ -1383,5 +1526,65 @@ mod tests {
     fn uname_release_is_non_empty() {
         let h = RealHost::on_host();
         assert!(!h.uname_release().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cooperative_lock_accepts_0644_and_rejects_missing_writable_and_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!(
+            "nvm-coop-lock-test-{}-{}",
+            std::process::id(),
+            wall_ms_real()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let h = RealHost::on_host();
+
+        // Missing parent directory returns Ok(None).
+        assert!(h
+            .open_cooperative_lock(&base.join("missing/rootfs-protection.lock"))
+            .unwrap()
+            .is_none());
+
+        // Real directory with 0o644 lock file succeeds and contends with a second handle.
+        std::fs::create_dir_all(&base).unwrap();
+        let lock_path = base.join("rootfs-protection.lock");
+        let mut first = h
+            .open_cooperative_lock(&lock_path)
+            .unwrap()
+            .expect("lock handle");
+        std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(first);
+        first = h
+            .open_cooperative_lock(&lock_path)
+            .unwrap()
+            .expect("0o644 lock handle");
+        assert!(first.try_acquire().unwrap());
+        let mut second = h
+            .open_cooperative_lock(&lock_path)
+            .unwrap()
+            .expect("second handle");
+        assert!(!second.try_acquire().unwrap());
+        first.release().unwrap();
+        assert!(second.try_acquire().unwrap());
+        drop(second);
+
+        // Group/world-writable lock file is rejected.
+        std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let err = h
+            .open_cooperative_lock(&lock_path)
+            .err()
+            .expect("0o666 must fail");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        // Symlink lock path is rejected by O_NOFOLLOW.
+        let sym_path = base.join("sym.lock");
+        std::os::unix::fs::symlink(&lock_path, &sym_path).unwrap();
+        let err = h
+            .open_cooperative_lock(&sym_path)
+            .err()
+            .expect("symlink must fail");
+        assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

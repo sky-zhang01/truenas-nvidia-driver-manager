@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use common::*;
 use serde_json::json;
 use truenas_nvidia_driver_manager::codes::*;
 use truenas_nvidia_driver_manager::facts::{self, ReloadBasis};
-use truenas_nvidia_driver_manager::host::Exit;
+use truenas_nvidia_driver_manager::host::{Exit, Host};
 use truenas_nvidia_driver_manager::runner::replace::{self, ModuleError, ModuleFailure};
 use truenas_nvidia_driver_manager::runner::RunCtx;
 use truenas_nvidia_driver_manager::store::{JsonRead, Paths, Validate};
@@ -1487,4 +1488,116 @@ fn rmmod_in_use_wait_marker_is_cleared_before_the_next_running_step() {
         state.waiting_gpu.is_none(),
         "wait marker leaked into the next running step"
     );
+}
+
+fn restore_input(
+    host: &FakeHost,
+    content: &str,
+) -> truenas_nvidia_driver_manager::runner::original::OriginalRow {
+    let path = format!("{HOST_DATA_DIR}/manager/saved-original.raw");
+    host.put_text(&path, content);
+    let copied =
+        truenas_nvidia_driver_manager::store::hash_file(host, Path::new(&path)).expect("hash");
+    truenas_nvidia_driver_manager::runner::original::OriginalRow {
+        row_id: "saved-orig".into(),
+        version: "580.173.02".into(),
+        saved_at: 1,
+        path: path.into(),
+        sha256: copied.sha256,
+        size: copied.size,
+    }
+}
+
+#[test]
+fn rootfs_protection_lock_is_skipped_when_middleware_dir_is_absent() {
+    let host = FakeHost::new();
+    host.put_text(CANONICAL_PATH, "stock image");
+    assert!(host
+        .open_cooperative_lock(Path::new(ROOTFS_PROTECTION_LOCK_PATH))
+        .unwrap()
+        .is_none());
+    let orig = restore_input(&host, "original image");
+    let mut ctx = context(
+        &host,
+        Some(targets(ReloadBasis::LoadedAtStart, &["nvidia"])),
+    );
+    let current = replace::unload(&mut ctx, Pass::Restore).unwrap();
+    let _ = replace::write(&mut ctx, &current, Some(&orig));
+    let _ = replace::refresh(&mut ctx, &current);
+    assert!(host
+        .open_cooperative_lock(Path::new(ROOTFS_PROTECTION_LOCK_PATH))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn rootfs_protection_lock_coordinates_and_releases_when_middleware_dir_exists() {
+    let host = FakeHost::new();
+    host.mkdir(MIDDLEWARE_RUN_DIR);
+    host.put_text(CANONICAL_PATH, "stock image");
+    let orig = restore_input(&host, "original image");
+    let mut ctx = context(
+        &host,
+        Some(targets(ReloadBasis::LoadedAtStart, &["nvidia"])),
+    );
+    let current = replace::unload(&mut ctx, Pass::Restore).unwrap();
+    let _ = replace::write(&mut ctx, &current, Some(&orig));
+    let _ = replace::refresh(&mut ctx, &current);
+    // Lock must be released after both write() and refresh() finish.
+    let mut check = host
+        .open_cooperative_lock(Path::new(ROOTFS_PROTECTION_LOCK_PATH))
+        .unwrap()
+        .expect("lock handle when /run/middleware exists");
+    assert!(check.try_acquire().unwrap());
+    check.release().unwrap();
+}
+
+#[test]
+fn rootfs_protection_lock_refuses_symlink_and_blocks_write_without_zfs_set() {
+    let host = FakeHost::new();
+    host.mkdir(MIDDLEWARE_RUN_DIR);
+    host.put_link(ROOTFS_PROTECTION_LOCK_PATH, "/tmp/target.lock");
+    let err = host
+        .open_cooperative_lock(Path::new(ROOTFS_PROTECTION_LOCK_PATH))
+        .err()
+        .expect("symlink lock must be rejected");
+    assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+
+    // Fresh real file inside /run/middleware: contending holder blocks write() without calling zfs set.
+    let host = FakeHost::new();
+    host.mkdir(MIDDLEWARE_RUN_DIR);
+    host.put_text(CANONICAL_PATH, "stock image");
+    let orig = restore_input(&host, "original image");
+    let mut held = host
+        .open_cooperative_lock(Path::new(ROOTFS_PROTECTION_LOCK_PATH))
+        .unwrap()
+        .expect("lock handle when /run/middleware exists");
+    assert!(held.try_acquire().unwrap());
+    let mut ctx = context(
+        &host,
+        Some(targets(ReloadBasis::LoadedAtStart, &["nvidia"])),
+    );
+    let current = replace::unload(&mut ctx, Pass::Restore).unwrap();
+    // Simulate a previous pass having recorded rootfs so we also prove restore_readonly is skipped.
+    ctx.state.rootfs = Some(task_state::Rootfs {
+        dataset: "boot-pool/ROOT/27.0.0/usr".into(),
+        readonly_before: "on".into(),
+    });
+    assert!(ctx.write_state());
+    host.clear_presets_and_commands();
+    let failure = approved(replace::write(&mut ctx, &current, Some(&orig)).unwrap_err());
+    assert_eq!(failure.code, ErrorCode::RestoreNotWritten);
+    assert_eq!(
+        failure.params["write_reason"]["key"],
+        WRITE_RW_MOUNT_NOT_CONFIRMED
+    );
+    assert!(
+        !host
+            .argv_log()
+            .iter()
+            .any(|cmd| cmd.first().map(String::as_str) == Some("zfs")),
+        "write() must not invoke zfs when rootfs-protection.lock is held: {:?}",
+        host.argv_log()
+    );
+    held.release().unwrap();
 }

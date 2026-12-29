@@ -80,7 +80,11 @@ pub fn check_gpu_unlock(
     // through the dependency index.
     let built = vermagic(ctx, &inspect.join(&module));
     let driver = vermagic(ctx, &artifact.nvidia_ko);
-    let index = ctx.host.read(&inspect.join(&dep)).unwrap_or_default();
+    let dep_path = inspect.join(&dep);
+    if !ctx.host.lstat(&dep_path).is_ok_and(|m| m.is_file()) {
+        return Err(fail(ctx, BUILD_ARTIFACT_GPU_UNLOCK_MODULE, None));
+    }
+    let index = ctx.host.read(&dep_path).unwrap_or_default();
     let indexed = String::from_utf8_lossy(&index)
         .lines()
         .any(|line| line.starts_with("extra/gpu_unlock.ko:"));
@@ -88,7 +92,11 @@ pub fn check_gpu_unlock(
         let raw = format!("gpu_unlock: {built}\nnvidia: {driver}");
         return Err(fail(ctx, BUILD_ARTIFACT_GPU_UNLOCK_MODULE, Some(raw)));
     }
-    let text = ctx.host.read(&inspect.join(&rule)).unwrap_or_default();
+    let rule_path = inspect.join(&rule);
+    if !ctx.host.lstat(&rule_path).is_ok_and(|m| m.is_file()) {
+        return Err(fail(ctx, BUILD_ARTIFACT_GPU_UNLOCK_FILES, None));
+    }
+    let text = ctx.host.read(&rule_path).unwrap_or_default();
     if text != rule_file(&targets).as_bytes() {
         return Err(fail(ctx, BUILD_ARTIFACT_GPU_UNLOCK_FILES, None));
     }

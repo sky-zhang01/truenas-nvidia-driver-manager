@@ -7,7 +7,7 @@
 # digests and lockfiles.
 
 # Web assets.
-FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS web
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS web
 WORKDIR /build
 COPY web/package.json web/package-lock.json ./web/
 RUN npm --prefix web ci
@@ -19,19 +19,28 @@ RUN cp web/index.html web/src/styles.css web/dist/ \
  && cp web/brand/*.svg web/dist/brand/
 
 # Rust static executable.
-FROM rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS rust
+FROM rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS rust
 RUN rustup target add x86_64-unknown-linux-musl
 # Host execution requires a static executable; the dependency tree needs no C compiler.
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+# Pre-compile dependencies in a cached layer before copying application sources.
+# Build only the bin target (Cargo.toml's [[example]] is excluded by .dockerignore)
+# and remove the stub crate artifacts so COPY src ./src always rebuilds the real binary.
+RUN mkdir -p src \
+ && printf 'fn main() {}\n' > src/main.rs \
+ && printf '' > src/lib.rs \
+ && cargo build --release --locked --target x86_64-unknown-linux-musl --bin truenas-nvidia-driver-manager \
+ && cargo clean -p truenas-nvidia-driver-manager --release --target x86_64-unknown-linux-musl \
+ && rm -rf src
 COPY src ./src
 # The program embeds the build script, the kit installer and the vendored
 # gpu-unlock files (`include_str!`, `include_bytes!`), so all must be present at
 # compile time.
 COPY docker ./docker
 COPY third_party ./third_party
-RUN cargo build --release --locked --target x86_64-unknown-linux-musl
+RUN cargo build --release --locked --target x86_64-unknown-linux-musl --bin truenas-nvidia-driver-manager
 # Generate notices from the exact locked sources used by both build stages.
 COPY tools/third-party-licenses.py ./tools/
 COPY web/package.json web/package-lock.json ./web/

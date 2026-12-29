@@ -29,7 +29,7 @@ For offline use or your own files, choose Upload files manually… (see [Manual 
 
 **5. Verify the result.** The task ends as Succeeded, the post-update check shows your new version, and Home shows the same version.
 
-Before unloading a loaded NVIDIA driver, the manager saves the readable persistence mode and power limit for each GPU. After the update or the restored original driver passes its check, it restores enabled persistence mode and any power limit you changed from the default, then reads them back. The task page reports changes and restoration failures. An update that stops before unloading leaves settings alone; after unloading, settings are restored only when the driver is confirmed working. Settings restoration never changes the task result.
+Before unloading a loaded NVIDIA driver, the manager saves the readable persistence mode and power limit for each GPU. After the update or the restored original driver passes its check, it applies any saved persistent GPU policy first (persistence mode, power limit, and locked clocks) and falls back to the pre-swap snapshot for persistence mode and power limits that the policy does not set, then reads each setting back. A first install without a previously loaded driver also applies any saved policy once the check passes. The task page reports changes, restoration failures, and unreadable policy files. An update that stops before unloading leaves settings alone; after unloading, settings are applied only when the driver is confirmed working. Settings application never changes the task result.
 
 <img src="images/success-en.png" width="900" alt="A finished task that reports Update complete.">
 
@@ -45,9 +45,30 @@ Before unloading a loaded NVIDIA driver, the manager saves the readable persiste
 
 ## Local drivers
 
-The Local drivers page lists the drivers the manager has built or saved. You can switch to a driver that was built for the current kernel without downloading it again. Drivers built for a different kernel show "Kernel mismatch". To use one, select that version on Update driver if it is listed, or upload its installer again; the update rebuilds the driver for the current kernel. An original driver saved for a different kernel cannot be used. A driver built with the unlock shows "· with full-speed unlock" in the Source column.
+The Local drivers page lists the drivers the manager has built or saved. You can switch to a driver that was built for the current kernel without downloading it again. Drivers built for a different kernel show "Kernel mismatch". To use one, select that version on Update driver if it is listed, or upload its installer again; the update rebuilds the driver for the current kernel. An original driver saved for a different kernel cannot be used. A driver built with the unlock shows "· with full-speed unlock" in the Source column. A driver built with whitelisted `NVreg_*` module parameters shows "· with NVreg parameters".
 
 <img src="images/drivers-en.png" width="900" alt="The Local drivers page with the driver in use marked.">
+
+## Persistent GPU policy
+
+The **GPU policy** page stores a per-GPU `nvidia-smi` policy in `<data-directory>/manager/gpu-policy.json`, keyed by canonical PCI bus ID. Because the file lives in the manager's data directory on your storage pool, it survives container restarts and TrueNAS upgrades without modifying the TrueNAS root filesystem or installing host systemd units.
+
+**Supported controls.** Each GPU entry can manage any combination of four headless controls (leave a control blank or Unmanaged to keep it unmanaged):
+
+1. **Persistence mode** (`nvidia-smi -pm 1` or `-pm 0`).
+2. **Power limit** (`nvidia-smi -pl <watts>`), range-checked against the card's reported minimum and maximum power limits.
+3. **GPU locked clocks** (`nvidia-smi -lgc <min>,<max>` / `-rgc`), available on Volta and newer GPUs (compute capability 7.0+).
+4. **Memory locked clocks** (`nvidia-smi -lmc <min>,<max>` / `-rmc`), available on Ampere and newer GPUs (compute capability 8.0+).
+
+**When the policy applies.**
+
+1. **At container startup.** Once after the app container starts and passes startup checks (covering host reboots when deployed with `restart: unless-stopped`), provided no driver replacement task is running. Startup application is bounded and isolated: a missing driver or failed `nvidia-smi` call is logged and never prevents the web UI from starting.
+2. **After a verified driver update or original-driver restoration.** Automatically runs after `SUCCEEDED` or `STOCK_RESTORED` checks pass, taking precedence over the pre-swap snapshot for any control set in the policy. Post-swap policy application is informational only and never changes the task result.
+3. **On demand.** From the **GPU policy** page (Save & apply, Apply saved policy, Reset GPU) or its HTTP endpoints when no replacement task is running.
+
+**Readback and hardware limits.** Every control is checked against live hardware limits and compute capability before execution and verified by readback afterward. Real NVIDIA hardware may round locked clock targets to supported clock steps or throttle below `min` under power or thermal limits; readback reports any mismatch directly instead of hiding it. If `gpu-policy.json` becomes unreadable, the manager reports the failure and offers a confirmed reset action to clear the file.
+
+**Scope boundaries.** This feature does not run a fan-control polling loop (server BMC/IPMI fan control stays in charge), does not apply NvAPI voltage-frequency curves or overclock offsets, and does not include binary driver patching (`keylase/nvidia-patch`).
 
 ## Return to the saved original driver
 
@@ -105,7 +126,7 @@ If a tool you used before puts its own driver back at boot, a restart may replac
 
 On Update driver, choose Upload files manually…. The window lists one `.run` driver
 installer and four amd64 toolkit `.deb` packages of the same version, with official download
-links beside each row. The four packages are the NVIDIA Container Toolkit, which lets apps in containers use the GPU; a `.deb` file is a Debian software package, and amd64 means it is for 64-bit Intel or AMD computers. The toolkit version comes from the official index, with `1.20.1-1` used
+links beside each row. The four packages are the NVIDIA Container Toolkit, which lets apps in containers use the GPU; a `.deb` file is a Debian software package, and amd64 means it is for 64-bit Intel or AMD computers. The toolkit version comes from the official index, with `1.20.3-1` used
 when it cannot be read. Skip `-dev`, `-dbg` and checksum files. The driver version at the top
 only generates download links; the file content determines the version to install.
 
@@ -210,7 +231,7 @@ backup if you need to return to that release.
 
 ## Backup and restore
 
-- Back up the data directory: the credentials file, the task state and logs, and the local driver
+- Back up the data directory: the credentials file, the persistent GPU policy (`<data-dir>/manager/gpu-policy.json`), the task state and logs, and the local driver
   records (including the saved original driver file).
 - `<data-dir>/manager/build-kit-cache/` holds the verified build packages (about 88 MiB). It can be
   deleted at any time; the next build downloads those packages again.
@@ -258,6 +279,25 @@ the start stay fixed; this stage neither rewrites nor refreshes the image. Its a
 readings are recorded separately from the first round. The normal post-update check still decides
 the result: an unsuccessful update can restore the saved original once; an unsuccessful restore
 ends with a restore-check failure.
+
+## Kernel module parameters (`NVreg_*`)
+
+For official downloads and manual uploads, you can optionally configure up to 4 safe whitelisted NVIDIA kernel module parameters before building `nvidia.raw`:
+
+| Parameter | Allowed values | Notes |
+|---|---|---|
+| `NVreg_EnableResizableBar` | `0` or `1` (driver default `0`) | Enables Resizable BAR support in the driver. Requires **Above 4G Decoding** and **Resizable BAR** enabled in the motherboard BIOS. |
+| `NVreg_DynamicPowerManagement` | `0`, `1`, `2`, or `3` (`0`=NEVER, `1`=COARSE, `2`=FINE, `3`=DEFAULT) | Controls runtime RTD3 power management. Server boards that do not expose ACPI `_PR3` degrade runtime power management to `NEVER`. |
+| `NVreg_EnableStreamMemOPs` | `0` or `1` (driver default `0`) | Enables CUDA Stream Memory Operations (`cuStreamWaitValue*` / `cuStreamWriteValue*`). |
+| `NVreg_EnableGpuFirmware` | `0` or `1` | Controls GSP firmware. Strictly limited to **proprietary** kernel-module builds (`kernel_module_type: proprietary`), because `open-gpu-kernel-modules` forces GSP firmware on and ignores `0`. |
+
+**How it is packaged.** When at least one parameter is configured, the build writes `/usr/lib/modprobe.d/nvm-nvreg.conf` inside `nvidia.raw` containing only `options nvidia <key>=<value> ...`. Because TrueNAS symlinks `/lib -> /usr/lib`, host `modprobe` reads `/usr/lib/modprobe.d/nvm-nvreg.conf` natively without modifying `/etc/modprobe.d/nvidia.conf` (keeping any `softdep nvidia pre: vfio-pci` isolation rule intact). When no parameter is configured, `nvm-nvreg.conf` is omitted completely.
+
+**Excluded and banned parameters.** `NVreg_UsePageAttributeTable` is excluded by policy (outside the 4-parameter whitelist), and dangerous parameters (`NVreg_TemporaryFilePath`, `NVreg_RegistryDwords*`, `NVreg_InitializeSystemMemoryAllocations=0`, `NVreg_EnableDbgBreakpoint`, `NVreg_ModifyDeviceFiles`, `NVreg_DeviceFile*`, `NVreg_RestrictProfilingToAdminUsers`, `NVreg_EnableDebuggerInterface`) are explicitly banned and rejected at input validation.
+
+**Verification and automatic rollback.** Before a built row is delivered, the runner verifies that `usr/lib/modprobe.d/nvm-nvreg.conf` inside `nvidia.raw` matches the planned bytes (or is absent when unconfigured). After the driver switch, the post-update check reads `/proc/driver/nvidia/params` line by line (`<ShortName>: <u32>`, mapping `NVreg_EnableResizableBar` to `EnableResizableBar`, `NVreg_DynamicPowerManagement` to `DynamicPowerManagement`, `NVreg_EnableStreamMemOPs` to `EnableStreamMemOPs`, and `NVreg_EnableGpuFirmware` to `EnableGpuFirmware`). If `/proc/driver/nvidia/params` is missing, unreadable, non-UTF-8, omits a configured key, repeats a target key, has a non-`u32` or malformed value, or reports a value different from the expected one, the check fails and the runner triggers automatic restoration of the saved original driver (`STOCK_RESTORED`).
+
+**Home and Local drivers.** When the merged image carries `/usr/lib/modprobe.d/nvm-nvreg.conf`, Home displays a read-only "Kernel module parameters" row comparing each configured value with its active `/proc/driver/nvidia/params` value (showing the failure reason beside `UNKNOWN` when unreadable or malformed, or "driver not loaded" when `/sys/module/nvidia` is absent). Local driver rows remember the parameters they were built with; switching to such a local row re-verifies those parameters after the switch. To clear configured parameters, update to a driver built without them or restore the saved original.
 
 ## Full-speed GPU unlock (gpu-unlock)
 

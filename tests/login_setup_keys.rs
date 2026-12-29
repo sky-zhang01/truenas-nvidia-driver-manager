@@ -90,6 +90,7 @@ fn legitimate_snapshot() -> truenas_nvidia_driver_manager::plan::Snapshot {
         gpus: vec![],
         kernel_module_type: None,
         gpu_unlock_targets: Vec::new(),
+        nvreg: Default::default(),
         upload_group: None,
         local_row: None,
     }

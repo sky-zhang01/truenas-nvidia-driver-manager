@@ -35,14 +35,7 @@ fn driver_row_json(
     obj.insert("id".into(), json!(row.id));
     match record {
         Some(record) => {
-            obj.insert(
-                "kind".into(),
-                json!(match record.kind {
-                    crate::task_state::RowKind::Official => "official",
-                    crate::task_state::RowKind::Upload => "upload",
-                    crate::task_state::RowKind::Original => "original",
-                }),
-            );
+            obj.insert("kind".into(), json!(record.kind.as_str()));
             obj.insert("version".into(), json!(record.version));
             obj.insert(
                 "fingerprint".into(),
@@ -59,6 +52,7 @@ fn driver_row_json(
                 "gpu_unlock_targets".into(),
                 json!(record.gpu_unlock_targets),
             );
+            obj.insert("nvreg".into(), json!(record.nvreg));
             obj.insert("status".into(), json!(status.as_str()));
             obj.insert(
                 "keep".into(),
@@ -79,6 +73,7 @@ fn driver_row_json(
                 "size",
                 "target_kernel",
                 "gpu_unlock_targets",
+                "nvreg",
             ] {
                 obj.insert(field.into(), Value::Null);
             }

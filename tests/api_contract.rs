@@ -140,9 +140,10 @@ const SAMPLE_HTML: &[u8] =
 
 fn static_router(app: &TestApp) -> axum::Router {
     let mut files = truenas_nvidia_driver_manager::web::StaticFiles::default();
-    files.files.insert(
-        "index.html".to_string(),
-        (SAMPLE_HTML.to_vec().into(), "text/html; charset=utf-8"),
+    files.insert(
+        "index.html",
+        SAMPLE_HTML.to_vec().into(),
+        "text/html; charset=utf-8",
     );
     truenas_nvidia_driver_manager::web::router(app.ctx.clone(), files)
 }
@@ -247,9 +248,10 @@ async fn a_legitimate_cross_site_top_level_document_navigation_reaches_static_fi
     let (app, _cookie) = setup().await;
     let mut files = truenas_nvidia_driver_manager::web::StaticFiles::default();
     let sample_html = b"<!doctype html><html><head><title>Driver Manager</title></head><body><div id=\"app\"></div></body></html>";
-    files.files.insert(
-        "index.html".to_string(),
-        (sample_html.to_vec().into(), "text/html; charset=utf-8"),
+    files.insert(
+        "index.html",
+        sample_html.to_vec().into(),
+        "text/html; charset=utf-8",
     );
     let local_router = truenas_nvidia_driver_manager::web::router(app.ctx.clone(), files);
 
@@ -715,6 +717,7 @@ async fn the_task_list_list_is_sorted_and_the_terminal_state_comes_from_the_file
             version_ok: true,
             passed: true,
             load_order: None,
+            nvreg: None,
         });
         state.loaded_version_end = Some(ReadingJson::value("580.178.04".to_string()));
         truenas_nvidia_driver_manager::task_state::write(
@@ -775,6 +778,184 @@ async fn every_response_carries_csp_and_no_referrer_policy() {
             headers.get("referrer-policy").is_none(),
             "{uri} must not set Referrer-Policy"
         );
+        assert_eq!(
+            headers
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff"),
+            "{uri} must set X-Content-Type-Options: nosniff"
+        );
+        if uri.starts_with("/api/") {
+            assert_eq!(
+                headers
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store"),
+                "{uri} must set Cache-Control: no-store"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn static_files_support_gzip_etag_304_and_head() {
+    let (app, _) = setup().await;
+    let payload = "<!doctype html><html><body>".to_string()
+        + &"driver-manager-static-asset-".repeat(40)
+        + "</body></html>";
+    let mut files = truenas_nvidia_driver_manager::web::StaticFiles::default();
+    files.insert(
+        "index.html",
+        payload.clone().into_bytes().into(),
+        "text/html; charset=utf-8",
+    );
+    let router = truenas_nvidia_driver_manager::web::router(app.ctx.clone(), files);
+
+    // Uncompressed response carries ETag, Cache-Control, Vary, and nosniff.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/")
+                .header(header::HOST, "nas.example:8199")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(
+        res.headers()
+            .get(header::VARY)
+            .and_then(|v| v.to_str().ok()),
+        Some("Accept-Encoding")
+    );
+    assert_eq!(
+        res.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
+    );
+    assert_eq!(
+        res.headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    let etag = res
+        .headers()
+        .get(header::ETAG)
+        .expect("ETag must be set")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        etag.starts_with("W/\""),
+        "static ETag must be weak across gzip/raw representations: {etag}"
+    );
+    let strong_form = etag.strip_prefix("W/").unwrap().to_string();
+    let plain_body = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(plain_body.as_ref(), payload.as_bytes());
+
+    // Gzip response compresses and round-trips through RFC 1952 trailer + deflate.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/")
+                .header(header::HOST, "nas.example:8199")
+                .header(header::ACCEPT_ENCODING, "br, gzip;q=0.8")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get(header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    let gz_body = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(gz_body.len() < payload.len());
+    assert_eq!(&gz_body[..2], &[0x1f, 0x8b]);
+    let inflated =
+        miniz_oxide::inflate::decompress_to_vec(&gz_body[10..gz_body.len() - 8]).unwrap();
+    assert_eq!(inflated, payload.as_bytes());
+
+    // HEAD returns empty body with Content-Length matching selected representation.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::HEAD)
+                .uri("/")
+                .header(header::HOST, "nas.example:8199")
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()),
+        Some(gz_body.len().to_string().as_str())
+    );
+    let head_body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+    assert!(head_body.is_empty());
+
+    // HEAD on a missing static asset returns 404 with empty body.
+    let res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::HEAD)
+                .uri("/missing.js")
+                .header(header::HOST, "nas.example:8199")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let missing_body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+    assert!(missing_body.is_empty());
+
+    // Conditional GET matches both weak ETag and unprefixed strong form with 304 Not Modified.
+    for inm in [etag.clone(), format!("\"other\", {strong_form}")] {
+        let res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/")
+                    .header(header::HOST, "nas.example:8199")
+                    .header(header::IF_NONE_MATCH, inm)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            res.headers()
+                .get(header::ETAG)
+                .and_then(|v| v.to_str().ok()),
+            Some(etag.as_str())
+        );
+        let body_304 = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        assert!(body_304.is_empty());
     }
 }
 
@@ -960,6 +1141,7 @@ fn succeeded(host: &FakeHost, reload_failed: Option<&str>) -> TaskState {
         version_ok: true,
         passed: true,
         load_order: None,
+        nvreg: None,
     });
     task_state::write(host, &notice_paths(), &state).unwrap();
     host.mkdir(&format!("{CONTAINER_DATA_DIR}/manager/tasks/{NOTICE_ID}"));

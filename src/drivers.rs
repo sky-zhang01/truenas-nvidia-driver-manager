@@ -32,12 +32,9 @@ pub struct Record {
     /// The PCI addresses the unlock was built for; absent for a driver without it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gpu_unlock_targets: Vec<String>,
-}
-
-fn is_hex(s: &str, len: usize) -> bool {
-    s.len() == len
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    /// Whitelisted safe `NVreg_*` module parameters baked into the image; absent when none.
+    #[serde(default, skip_serializing_if = "crate::nvreg::NvregParams::is_empty")]
+    pub nvreg: crate::nvreg::NvregParams,
 }
 
 impl Validate for Record {
@@ -45,7 +42,7 @@ impl Validate for Record {
         if crate::facts::parse_version(&self.version).is_none() {
             return Err("bad version".into());
         }
-        if !is_hex(&self.sha256, 64) {
+        if !store::is_lower_hex(&self.sha256, 64) {
             return Err("bad checksum".into());
         }
         if self.target_kernel.is_empty() {
@@ -57,12 +54,16 @@ impl Validate for Record {
         {
             return Err("bad unlock targets".into());
         }
+        self.nvreg.validate()?;
+        if !self.nvreg.is_empty() && self.kind == RowKind::Original {
+            return Err("original row with nvreg".into());
+        }
         match self.kind {
             RowKind::Upload => {
                 if !self
                     .fingerprint
                     .as_deref()
-                    .map(|f| is_hex(f, FINGERPRINT_HEX))
+                    .map(|f| store::is_lower_hex(f, FINGERPRINT_HEX))
                     .unwrap_or(false)
                 {
                     return Err("bad fingerprint".into());
@@ -138,6 +139,24 @@ impl Row {
             _ => None,
         }
     }
+}
+
+/// Read a single driver row by validated row id, without scanning all sibling rows.
+pub fn read_row(h: &dyn Host, p: &Paths, id: &str) -> Option<Row> {
+    if !store::row_id_ok(id) {
+        return None;
+    }
+    let dir = p.row_dir(id);
+    if h.lstat(&dir).is_err() {
+        return None;
+    }
+    let record = store::read_json::<Record>(h, &dir.join("record.json"));
+    let file_size = h.lstat(&dir.join("nvidia.raw")).ok().map(|m| m.len());
+    Some(Row {
+        id: id.to_string(),
+        record,
+        file_size,
+    })
 }
 
 /// List the rows of `drivers/` whose names are row ids.
@@ -231,13 +250,24 @@ pub enum OriginalLookup {
 
 /// Find the newest original driver row for the pair.
 pub fn find_original(h: &dyn Host, p: &Paths, kernel: &str, truenas: &str) -> OriginalLookup {
-    let rows = list(h, p);
+    let Ok(names) = h.read_dir(&p.drivers()) else {
+        return OriginalLookup::NotFound;
+    };
     let mut found: Option<Row> = None;
     let mut unreadable = false;
-    for row in rows {
-        if !row.id.ends_with("-original") {
+    for name in names {
+        let id = name.to_string_lossy().into_owned();
+        if !id.ends_with("-original") || !store::row_id_ok(&id) {
             continue;
         }
+        let dir = p.row_dir(&id);
+        let record = store::read_json::<Record>(h, &dir.join("record.json"));
+        let file_size = h.lstat(&dir.join("nvidia.raw")).ok().map(|m| m.len());
+        let row = Row {
+            id,
+            record,
+            file_size,
+        };
         match &row.record {
             JsonRead::Ok(r) if r.kind_matches(&row.id) => {
                 if let Some(of) = &r.original_of {
@@ -309,19 +339,15 @@ pub fn delete(
         return Err(DeleteError::Missing(missing));
     }
     let mut refused = Vec::new();
+    let canonical = crate::facts::Reading::Value(canonical_sha256.to_string());
     for row in &selected {
-        let canonical = crate::facts::Reading::Value(canonical_sha256.to_string());
         if let Some(reason) = delete_blocked(row, &canonical) {
             let record = row.record_ok();
             refused.push(RefusedRow {
                 id: row.id.clone(),
                 reason,
                 version: record.map(|r| r.version.clone()),
-                kind: record.map(|r| match r.kind {
-                    RowKind::Official => "official".to_string(),
-                    RowKind::Upload => "upload".to_string(),
-                    RowKind::Original => "original".to_string(),
-                }),
+                kind: record.map(|r| r.kind.as_str().to_string()),
             });
         }
     }
@@ -417,6 +443,7 @@ mod tests {
             original_of: None,
             keep: None,
             gpu_unlock_targets: Vec::new(),
+            nvreg: Default::default(),
         }
     }
 
@@ -476,8 +503,34 @@ mod tests {
         let r = official("580.178.04", &"a".repeat(64), "6.12.105");
         let text = serde_json::to_string(&r).unwrap();
         assert!(!text.contains("gpu_unlock_targets"));
+        assert!(!text.contains("nvreg"));
         let back: Record = serde_json::from_str(&text).unwrap();
         assert!(back.gpu_unlock_targets.is_empty());
+        assert!(back.nvreg.is_empty());
+    }
+
+    #[test]
+    fn nvreg_belongs_on_official_and_upload_records_only() {
+        let mut r = official("580.178.04", &"a".repeat(64), "6.12.105");
+        r.nvreg.enable_resizable_bar = Some(1);
+        assert!(r.validate().is_ok());
+        let mut up = r.clone();
+        up.kind = RowKind::Upload;
+        up.fingerprint = Some("b".repeat(12));
+        assert!(up.validate().is_ok());
+
+        let mut original = official("580.178.04", &"a".repeat(64), "6.12.105");
+        original.kind = RowKind::Original;
+        original.keep = Some(true);
+        original.original_of = Some(OriginalOf {
+            kernel: "k".into(),
+            truenas_version: "t".into(),
+        });
+        original.nvreg.enable_resizable_bar = Some(1);
+        assert!(original.validate().is_err());
+
+        r.nvreg.enable_resizable_bar = Some(2);
+        assert!(r.validate().is_err());
     }
 
     #[test]

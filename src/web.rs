@@ -50,6 +50,9 @@ use task_routes::{list_tasks, release_task, task_detail, task_source_json};
 mod driver_routes;
 use driver_routes::{delete_drivers, list_drivers, set_driver_keep};
 
+mod gpu_policy_routes;
+use gpu_policy_routes::{apply_gpu_policy, get_gpu_policy, put_gpu_policy, reset_gpu_policy};
+
 #[cfg(test)]
 use task_routes::{notice_json, version_change};
 
@@ -115,15 +118,22 @@ impl IntoResponse for ApiError {
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
-        set_csp(response.headers_mut());
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        set_security_headers(response.headers_mut());
         response
     }
 }
 
-fn set_csp(headers: &mut HeaderMap) {
+fn set_security_headers(headers: &mut HeaderMap) {
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(CSP),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
     );
 }
 
@@ -182,10 +192,134 @@ where
     }
 }
 
+/// One precomputed static asset entry loaded at startup.
+#[derive(Debug, Clone)]
+pub struct StaticEntry {
+    pub raw: axum::body::Bytes,
+    pub gzip: Option<axum::body::Bytes>,
+    pub content_type: &'static str,
+    pub etag: HeaderValue,
+}
+
+impl StaticEntry {
+    pub fn new(raw: axum::body::Bytes, content_type: &'static str) -> StaticEntry {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&raw);
+        let mut etag = String::with_capacity(36);
+        etag.push_str("W/\"");
+        for byte in &digest[..16] {
+            etag.push_str(&format!("{byte:02x}"));
+        }
+        etag.push('"');
+        let etag = HeaderValue::from_str(&etag).expect("hex ETag is valid ASCII");
+        let compressible = content_type.starts_with("text/")
+            || content_type.ends_with("+xml")
+            || content_type == "application/json";
+        let gzip = if compressible && raw.len() >= 256 {
+            let compressed = gzip_bytes(&raw);
+            (compressed.len() < raw.len()).then(|| compressed.into())
+        } else {
+            None
+        };
+        StaticEntry {
+            raw,
+            gzip,
+            content_type,
+            etag,
+        }
+    }
+}
+
 /// A static file table built once at startup.
 #[derive(Debug, Clone, Default)]
 pub struct StaticFiles {
-    pub files: BTreeMap<String, (axum::body::Bytes, &'static str)>,
+    pub files: BTreeMap<String, StaticEntry>,
+}
+
+impl StaticFiles {
+    pub fn insert(
+        &mut self,
+        path: impl Into<String>,
+        bytes: axum::body::Bytes,
+        content_type: &'static str,
+    ) {
+        self.files
+            .insert(path.into(), StaticEntry::new(bytes, content_type));
+    }
+}
+
+/// Standard IEEE 802.3 CRC-32 used in RFC 1952 gzip trailers.
+fn crc32_ieee(input: &[u8]) -> u32 {
+    let mut crc: u32 = 0xffff_ffff;
+    for &byte in input {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Wrap raw DEFLATE output from `miniz_oxide` in a minimal RFC 1952 gzip container.
+fn gzip_bytes(input: &[u8]) -> Vec<u8> {
+    let deflated = miniz_oxide::deflate::compress_to_vec(input, 6);
+    let mut out = Vec::with_capacity(10 + deflated.len() + 8);
+    out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff]);
+    out.extend_from_slice(&deflated);
+    out.extend_from_slice(&crc32_ieee(input).to_le_bytes());
+    out.extend_from_slice(&(input.len() as u32).to_le_bytes());
+    out
+}
+
+/// Return true if the request's `Accept-Encoding` permits `gzip` with a positive q-value.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|item| {
+            let mut parts = item.split(';');
+            let Some(coding) = parts.next().map(str::trim) else {
+                return false;
+            };
+            if !coding.eq_ignore_ascii_case("gzip") {
+                return false;
+            }
+            for param in parts {
+                if let Some((k, v)) = param.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("q") {
+                        return v
+                            .trim()
+                            .parse::<f32>()
+                            .is_ok_and(|q| q.is_finite() && q > 0.0 && q <= 1.0);
+                    }
+                }
+            }
+            true
+        })
+}
+
+/// Weak-comparison check for RFC 9110 `If-None-Match` against a weak `ETag`.
+fn etag_matches(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    let Ok(target) = etag.to_str() else {
+        return false;
+    };
+    let target = target.strip_prefix("W/").unwrap_or(target);
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .any(|candidate| {
+            if candidate == "*" {
+                return true;
+            }
+            let normalized = candidate.strip_prefix("W/").unwrap_or(candidate);
+            normalized == target
+        })
 }
 
 pub fn content_type_for(path: &str) -> &'static str {
@@ -203,12 +337,8 @@ pub fn content_type_for(path: &str) -> &'static str {
 }
 
 pub fn load_static_files(root: &Path) -> StaticFiles {
-    let mut files = BTreeMap::new();
-    fn walk(
-        root: &Path,
-        dir: &Path,
-        files: &mut BTreeMap<String, (axum::body::Bytes, &'static str)>,
-    ) {
+    let mut files = StaticFiles::default();
+    fn walk(root: &Path, dir: &Path, files: &mut StaticFiles) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
@@ -219,32 +349,24 @@ pub fn load_static_files(root: &Path) -> StaticFiles {
             } else if let Ok(relative) = path.strip_prefix(root) {
                 let rel = relative.to_string_lossy().replace('\\', "/");
                 if let Ok(bytes) = std::fs::read(&path) {
-                    files.insert(rel.clone(), (bytes.into(), content_type_for(&rel)));
+                    files.insert(rel.clone(), bytes.into(), content_type_for(&rel));
                 }
             }
         }
     }
     walk(root, root, &mut files);
-    StaticFiles { files }
+    files
 }
 
 /// Origin guard: a mutating request must carry an `Origin` whose authority equals the `Host`.
 /// The Fetch Metadata classification was removed as redundant request limiting (cleanup
 /// 20261010).
 pub async fn origin_guard(req: Request, next: Next) -> Response {
-    let path = req.uri().path().to_string();
-    let headers = req.headers().clone();
-    let method = req.method().clone();
-    if method != Method::GET && method != Method::HEAD {
-        let origin = headers
-            .get(header::ORIGIN)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let host = headers
-            .get(header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let ok = match (origin.as_deref(), host.as_deref()) {
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        let headers = req.headers();
+        let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+        let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+        let ok = match (origin, host) {
             (Some(origin), Some(host)) if origin != "null" => {
                 // The Origin must carry a scheme; without one it is not a valid origin and
                 // the request is refused.
@@ -259,7 +381,7 @@ pub async fn origin_guard(req: Request, next: Next) -> Response {
             _ => false,
         };
         if !ok {
-            if path.starts_with("/api/") {
+            if req.uri().path().starts_with("/api/") {
                 return ApiError::new(StatusCode::FORBIDDEN, "auth.origin_mismatch")
                     .into_response();
             }
@@ -279,20 +401,20 @@ fn nav_403_response() -> Response {
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    set_csp(response.headers_mut());
+    set_security_headers(response.headers_mut());
     response
 }
 
 /// Session check.
 pub async fn session_check(State(ctx): State<Arc<Ctx>>, mut req: Request, next: Next) -> Response {
-    let path = req.uri().path().to_string();
+    let path = req.uri().path();
     let exempt = path == "/api/setup"
         || path == "/api/login"
         || path == "/api/ssh/challenge"
         || path == "/api/ssh/login"
         || !path.starts_with("/api/");
-    let headers = req.headers().clone();
-    let session = {
+    let session = if req.headers().contains_key(header::COOKIE) {
+        let headers = req.headers().clone();
         let ctx = ctx.clone();
         match tokio::task::spawn_blocking(move || {
             ctx.auth
@@ -303,6 +425,8 @@ pub async fn session_check(State(ctx): State<Arc<Ctx>>, mut req: Request, next: 
             Ok(Ok(session)) => Some(session),
             _ => None,
         }
+    } else {
+        None
     };
     if session.is_none() && !exempt {
         return ApiError::new(StatusCode::UNAUTHORIZED, "auth.required").into_response();
@@ -326,7 +450,7 @@ fn reject_if_session_lost(ctx: &Ctx, headers: &HeaderMap) -> Option<Response> {
 }
 
 fn with_common_headers(mut response: Response) -> Response {
-    set_csp(response.headers_mut());
+    set_security_headers(response.headers_mut());
     response
 }
 
@@ -372,6 +496,9 @@ pub fn router(ctx: Arc<Ctx>, static_files: StaticFiles) -> Router {
         .route("/api/password", post(change_password))
         .route("/api/home", get(home))
         .route("/api/gpu-users", get(gpu_users_snapshot))
+        .route("/api/gpu-policy", get(get_gpu_policy).put(put_gpu_policy))
+        .route("/api/gpu-policy/apply", post(apply_gpu_policy))
+        .route("/api/gpu-policy/reset", post(reset_gpu_policy))
         .route("/api/versions", get(versions))
         .route("/api/uploads", post(open_upload))
         .route("/api/uploads/current", get(current_upload))
@@ -416,8 +543,14 @@ pub fn router(ctx: Arc<Ctx>, static_files: StaticFiles) -> Router {
 
 /// Add the response headers that every response carries.
 async fn common_headers(req: Request, next: Next) -> Response {
+    let is_api = req.uri().path().starts_with("/api/");
     let mut response = next.run(req).await;
-    set_csp(response.headers_mut());
+    set_security_headers(response.headers_mut());
+    if is_api && !response.headers().contains_key(header::CACHE_CONTROL) {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     response
 }
 
@@ -721,7 +854,9 @@ async fn read_home(ctx: &Arc<Ctx>, session: &SessionOpt, headers: &HeaderMap) ->
     let gpus_read = bounded_reading(move || facts::read_gpus(hgpu.as_ref()));
     let hunlock = ctx.host.clone();
     let unlock_read = bounded_reading(move || crate::gpu_unlock::status::read(hunlock.as_ref()));
-    let (loaded, canonical, canonical_sha, truenas, kernel, link, gpus_read, unlock_read) = tokio::join!(
+    let hnvreg = ctx.host.clone();
+    let nvreg_read = bounded_reading(move || crate::nvreg::read_home_status(hnvreg.as_ref()));
+    let (
         loaded,
         canonical,
         canonical_sha,
@@ -729,7 +864,18 @@ async fn read_home(ctx: &Arc<Ctx>, session: &SessionOpt, headers: &HeaderMap) ->
         kernel,
         link,
         gpus_read,
-        unlock_read
+        unlock_read,
+        nvreg_read,
+    ) = tokio::join!(
+        loaded,
+        canonical,
+        canonical_sha,
+        truenas,
+        kernel,
+        link,
+        gpus_read,
+        unlock_read,
+        nvreg_read
     );
 
     let loaded_json = match loaded {
@@ -773,8 +919,20 @@ async fn read_home(ctx: &Arc<Ctx>, session: &SessionOpt, headers: &HeaderMap) ->
         link_missing,
         original,
         gpu_unlock: gpu_unlock_json(unlock_read, reconciled.as_ref()),
+        nvreg: nvreg_home_json(nvreg_read),
     };
     home_response(ctx.as_ref(), session, readings, gpus_json, reconciled)
+}
+
+fn nvreg_home_json(
+    read: Result<Reading<Option<crate::nvreg::HomeNvregStatus>>, ReadingFailure>,
+) -> Value {
+    match read {
+        Ok(Reading::Value(Some(status))) => json!({"value": status}),
+        Ok(Reading::Value(None)) => Value::Null,
+        Ok(Reading::Unknown(reason)) => reading_json(&Reading::<()>::Unknown(reason)),
+        Err(f) => f.unknown_json(),
+    }
 }
 
 /// The tensor unlock reading: `null` without a merged rule, else the cards and whether the
@@ -809,6 +967,7 @@ struct HomeReadings {
     link_missing: Option<bool>,
     original: Value,
     gpu_unlock: Value,
+    nvreg: Value,
 }
 
 fn home_gpus_value(gpus: &[HostGpu]) -> Value {
@@ -935,18 +1094,13 @@ fn home_response(
         "original_saved": readings.original,
         "gpus": gpus,
         "gpu_unlock": readings.gpu_unlock,
+        "nvreg": readings.nvreg,
         "latest_task": latest_task,
         "interrupted": interrupted,
         "active_task": active_task,
         "update_blocked": update_blocked,
     });
-    let mut response = Response::new(Body::from(body.to_string()));
-    *response.status_mut() = StatusCode::OK;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    response
+    json_response(body)
 }
 
 fn link_reading_json(link: &facts::LinkReading) -> Value {
@@ -1150,19 +1304,60 @@ async fn serve_static(State((_, files)): State<AppState>, request: Request) -> R
         path.trim_start_matches('/').to_string()
     };
     match files.files.get(&relative) {
-        Some((bytes, content_type)) => {
-            let mut response = Response::new(Body::from(bytes.clone()));
+        Some(entry) => {
+            if etag_matches(request.headers(), &entry.etag) {
+                let mut response = Response::new(Body::empty());
+                *response.status_mut() = StatusCode::NOT_MODIFIED;
+                let headers = response.headers_mut();
+                headers.insert(header::ETAG, entry.etag.clone());
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                if entry.gzip.is_some() {
+                    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+                }
+                set_security_headers(headers);
+                return response;
+            }
+            let use_gzip = entry.gzip.is_some() && accepts_gzip(request.headers());
+            let selected = match (&entry.gzip, use_gzip) {
+                (Some(gz), true) => gz,
+                _ => &entry.raw,
+            };
+            let is_head = request.method() == Method::HEAD;
+            let body = if is_head {
+                Body::empty()
+            } else {
+                Body::from(selected.clone())
+            };
+            let mut response = Response::new(body);
             *response.status_mut() = StatusCode::OK;
-            response
-                .headers_mut()
-                .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-            set_csp(response.headers_mut());
+            let headers = response.headers_mut();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(entry.content_type),
+            );
+            headers.insert(header::ETAG, entry.etag.clone());
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            if let Ok(len) = HeaderValue::from_str(&selected.len().to_string()) {
+                headers.insert(header::CONTENT_LENGTH, len);
+            }
+            if entry.gzip.is_some() {
+                headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            }
+            if use_gzip {
+                headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            }
+            set_security_headers(headers);
             response
         }
         None => {
-            let mut response = Response::new(Body::from("not found"));
+            let body = if request.method() == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::from("not found")
+            };
+            let mut response = Response::new(body);
             *response.status_mut() = StatusCode::NOT_FOUND;
-            set_csp(response.headers_mut());
+            set_security_headers(response.headers_mut());
             response
         }
     }
@@ -1204,8 +1399,10 @@ pub async fn serve_with(
     let startup = check_web_startup(&host, &paths).await;
 
     let auth_state = Arc::new(auth::AuthState::new());
-    let (pending_code, leftover_group) =
+    let (pending_code, leftover_group, task_active) =
         prepare_web_state(&host, &paths, &settings, &startup, &auth_state).await;
+
+    apply_gpu_policy_at_startup(&host, &paths, startup.pid_host_ok, task_active).await;
 
     let static_files = load_static_files(&web_root);
     let ctx = Arc::new(Ctx {
@@ -1361,7 +1558,7 @@ async fn prepare_web_state(
     settings: &Settings,
     startup: &Startup,
     auth_state: &Arc<auth::AuthState>,
-) -> (Option<auth::IssuedSetupCode>, Option<String>) {
+) -> (Option<auth::IssuedSetupCode>, Option<String>, bool) {
     let pending_code = {
         let auth4 = auth_state.clone();
         let host4 = host.clone();
@@ -1398,25 +1595,85 @@ async fn prepare_web_state(
     .await
     .unwrap_or(None);
 
+    let mut task_active = false;
     if startup.pid_host_ok {
         let host6 = host.clone();
         let paths6 = paths.clone();
         let reconciled =
             tokio::task::spawn_blocking(move || crate::tasks::reconcile_managed(&*host6, &paths6))
                 .await;
-        if let Ok(rec) = reconciled {
-            if let Some(reason) = rec.unit_query_error {
-                crate::log::error_json(
-                    Event::UnitQueryFailed,
-                    &[(
-                        "reason",
-                        json!({"key": reason.key, "params": reason.params}),
-                    )],
-                );
+        match reconciled {
+            Ok(rec) => {
+                task_active = rec.active.blocker().is_some();
+                if let Some(reason) = rec.unit_query_error {
+                    crate::log::error_json(
+                        Event::UnitQueryFailed,
+                        &[(
+                            "reason",
+                            json!({"key": reason.key, "params": reason.params}),
+                        )],
+                    );
+                }
+            }
+            Err(_) => {
+                task_active = true;
             }
         }
     }
-    (pending_code, leftover_group)
+    (pending_code, leftover_group, task_active)
+}
+
+/// Apply any saved GPU policy once at container startup (covering host reboot via Compose
+/// `restart: unless-stopped`), bounded so a stalled host command never delays HTTP listening
+/// and zero detached commands can be issued after the timeout expires or listening begins.
+async fn apply_gpu_policy_at_startup(
+    host: &Arc<dyn Host>,
+    paths: &Paths,
+    pid_host_ok: bool,
+    task_active: bool,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct CancelOnDrop(Arc<AtomicBool>);
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _cancel_guard = CancelOnDrop(cancel.clone());
+    let cancel_worker = cancel.clone();
+    let deadline = host.now() + GPU_POLICY_STARTUP_TIMEOUT;
+    let host2 = host.clone();
+    let paths2 = paths.clone();
+    let work = tokio::task::spawn_blocking(move || {
+        crate::runner::gpu_settings::policy::apply_at_startup(
+            &*host2,
+            &paths2,
+            pid_host_ok,
+            task_active,
+            &cancel_worker,
+            deadline,
+        );
+    });
+    if tokio::time::timeout(GPU_POLICY_STARTUP_TIMEOUT, work)
+        .await
+        .is_err()
+        && !cancel.swap(true, Ordering::AcqRel)
+    {
+        crate::log::error_json(
+            Event::GpuPolicyApplyFailed,
+            &[(
+                "reason",
+                crate::log::reason_object(
+                    REASON_TIMED_OUT,
+                    json!({"seconds": GPU_POLICY_STARTUP_TIMEOUT.as_secs()}),
+                    None,
+                ),
+            )],
+        );
+    }
 }
 
 async fn read_home_without_host(ctx: &Arc<Ctx>, session: &SessionOpt) -> Response {
@@ -1436,6 +1693,7 @@ async fn read_home_without_host(ctx: &Arc<Ctx>, session: &SessionOpt) -> Respons
         link_missing: None,
         original: startup_unknown_json(),
         gpu_unlock: startup_unknown_json(),
+        nvreg: startup_unknown_json(),
     };
     home_response(
         ctx.as_ref(),
@@ -1754,5 +2012,51 @@ mod tests {
         state.status = Status::Interrupted;
         state.loaded_version_end = Some(ReadingJson::value("580.178.04".into()));
         assert!(!version_change(&state));
+    }
+
+    #[test]
+    fn crc32_and_gzip_round_trip() {
+        assert_eq!(crc32_ieee(b"123456789"), 0xcbf4_3926);
+        let input = b"TrueNAS NVIDIA Driver Manager static asset payload ".repeat(16);
+        let gz = gzip_bytes(&input);
+        assert_eq!(&gz[..10], &[0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff]);
+        assert!(gz.len() < input.len());
+        let trailer_crc = u32::from_le_bytes(gz[gz.len() - 8..gz.len() - 4].try_into().unwrap());
+        let trailer_len = u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap());
+        assert_eq!(trailer_crc, crc32_ieee(&input));
+        assert_eq!(trailer_len, input.len() as u32);
+        let inflated = miniz_oxide::inflate::decompress_to_vec(&gz[10..gz.len() - 8]).unwrap();
+        assert_eq!(inflated, input);
+    }
+
+    #[test]
+    fn accepts_gzip_and_etag_matching() {
+        let with = |val: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ACCEPT_ENCODING, HeaderValue::from_str(val).unwrap());
+            h
+        };
+        assert!(!accepts_gzip(&HeaderMap::new()));
+        assert!(accepts_gzip(&with("gzip, deflate, br")));
+        assert!(accepts_gzip(&with("br, GZIP;q=0.5")));
+        assert!(!accepts_gzip(&with("gzip;q=0")));
+        assert!(!accepts_gzip(&with("gzip;q=0.000")));
+        assert!(!accepts_gzip(&with("gzip;q=invalid")));
+        assert!(!accepts_gzip(&with("gzip;q=1.5")));
+        assert!(!accepts_gzip(&with("gzip;q=NaN")));
+        assert!(accepts_gzip(&with("gzip;q=0, gzip;q=1")));
+
+        let etag = HeaderValue::from_static("W/\"0123456789abcdef\"");
+        let inm = |val: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::IF_NONE_MATCH, HeaderValue::from_str(val).unwrap());
+            h
+        };
+        assert!(!etag_matches(&HeaderMap::new(), &etag));
+        assert!(etag_matches(&inm("*"), &etag));
+        assert!(etag_matches(&inm("\"0123456789abcdef\""), &etag));
+        assert!(etag_matches(&inm("W/\"0123456789abcdef\""), &etag));
+        assert!(etag_matches(&inm("\"other\", \"0123456789abcdef\""), &etag));
+        assert!(!etag_matches(&inm("\"other\""), &etag));
     }
 }

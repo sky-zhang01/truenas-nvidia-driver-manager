@@ -1,4 +1,4 @@
-import type { CheckRecord, GpuReading, LoadOrderRecord, ReasonField, TaskDetail, Unreadable, Reading } from "./api.js";
+import type { CheckRecord, GpuReading, HomeGpuDevice, LoadOrderRecord, NvregCheckItem, NvregCheckRecord, ReasonField, TaskDetail, Unreadable, Reading } from "./api.js";
 import { isUnknown } from "./api.js";
 import { expandText, formatDate, formatDateMicros, type Params, type ReasonLike } from "./dom.js";
 import { MESSAGES, type Lang } from "./messages.js";
@@ -148,6 +148,15 @@ export function gpuLabel(gpu: GpuReading): string {
   return gpu.name && gpu.name !== "" ? gpu.name : `10de:${gpu.device}`;
 }
 
+export function gpuLine(device: HomeGpuDevice, lang: Lang): string {
+  const name = device.name
+    ? device.name
+    : expandText("home.gpus.unlisted", { device: device.device }, lang);
+  const meta = expandText("home.gpus.meta", { address: device.address, device: device.device }, lang);
+  const pass = device.passthrough ? ` · ${expandText("home.gpus.passthrough", {}, lang)}` : "";
+  return `${name} · ${meta}${pass}`;
+}
+
 export function filterVersions(
   items: string[],
   openUnbuildable: readonly string[],
@@ -156,7 +165,8 @@ export function filterVersions(
   selected: readonly string[],
 ): GpuFilterResult {
   const counted = [...gpus].sort(byAddress);
-  const picked = counted.filter((g) => selected.includes(g.address));
+  const selectedSet = new Set(selected);
+  const picked = counted.filter((g) => selectedSet.has(g.address));
   if (counted.length === 0) {
     return { options: items, notes: [], noUsableVersion: false, noneSelected: false, conflict: false };
   }
@@ -165,20 +175,24 @@ export function filterVersions(
   }
   const clash = conflict(picked);
   const usesOpen = picked.length > 0 && !picked.some((g) => g.modules === "closed_only");
+  const openExcluded = new Set(openUnbuildable);
+  const itemMajors = items.map((v) => majorOf(v));
   const excluded = new Set<string>();
   const notes: GpuNote[] = [];
   for (const g of picked) {
+    const tooNew = new Set(g.too_new);
+    const tooOld = new Set(g.too_old);
     for (const v of g.too_new) excluded.add(v);
     for (const v of g.too_old) excluded.add(v);
     if (g.too_new.length > 0 && g.last_branch !== undefined) {
       notes.push({ gpu: g, kind: "last", branch: g.last_branch });
     }
     const usableFrom = g.usable_from_branch;
-    if (usableFrom !== undefined && items.some((v) => {
-      const major = majorOf(v);
+    if (usableFrom !== undefined && items.some((v, idx) => {
+      const major = itemMajors[idx] ?? null;
       return major !== null && major <= usableFrom
-        && (g.too_old.includes(v)
-          || (!clash && usesOpen && !g.too_new.includes(v) && openUnbuildable.includes(v)));
+        && (tooOld.has(v)
+          || (!clash && usesOpen && !tooNew.has(v) && openExcluded.has(v)));
     })) {
       notes.push({ gpu: g, kind: "from", branch: usableFrom });
     }
@@ -187,7 +201,7 @@ export function filterVersions(
     return { options: [], notes, noUsableVersion: true, noneSelected: false, conflict: true };
   }
   const options = items.filter((v) => !excluded.has(v)
-    && !(usesOpen && openUnbuildable.includes(v)));
+    && !(usesOpen && openExcluded.has(v)));
   const noUsableVersion = picked.length > 0 && unreadable.length === 0 && options.length === 0;
   return { options, notes, noUsableVersion, noneSelected: false, conflict: false };
 }
@@ -364,10 +378,59 @@ function loadOrderParams(order: LoadOrderRecord): CheckParams {
   };
 }
 
+function nvregObservedValue(reading: unknown): string {
+  if (reading && typeof reading === "object" && "value" in reading) {
+    const val = (reading as { value?: unknown }).value;
+    if (typeof val === "number" && Number.isFinite(val)) return String(val);
+  }
+  return "UNKNOWN";
+}
+
+function formatNvregPairList(items: readonly NvregCheckItem[]): { observed: string; expected: string } {
+  const observed = items.map((item) => `${item.name}=${nvregObservedValue(item.observed)}`).join(", ");
+  const expected = items.map((item) => `${item.name}=${item.expected}`).join(", ");
+  return { observed: observed || "UNKNOWN", expected: expected || "UNKNOWN" };
+}
+
+export function nvregParams(rec: NvregCheckRecord): CheckParams {
+  const { observed, expected } = formatNvregPairList(rec.items);
+  return {
+    check_item: { key: "check.item.nvreg", params: {} },
+    observed: { key: "check.observed.nvreg", params: { values: observed } },
+    expected: { key: "check.expected.nvreg", params: { values: expected } },
+  };
+}
+
+export function nvregLogParams(rawItems: unknown): { observed: ReasonField | string; expected: ReasonField | string } {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { observed: "UNKNOWN", expected: "UNKNOWN" };
+  }
+  const items: NvregCheckItem[] = [];
+  for (const entry of rawItems) {
+    if (!entry || typeof entry !== "object") return { observed: "UNKNOWN", expected: "UNKNOWN" };
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj["name"] !== "string" || typeof obj["expected"] !== "number") {
+      return { observed: "UNKNOWN", expected: "UNKNOWN" };
+    }
+    items.push({
+      name: obj["name"],
+      expected: obj["expected"],
+      observed: (obj["observed"] as Reading<number>) ?? { unknown: { key: "reason.io_error", params: {} } },
+      ok: obj["ok"] === true,
+    });
+  }
+  const { observed, expected } = formatNvregPairList(items);
+  return {
+    observed: { key: "check.observed.nvreg", params: { values: observed } },
+    expected: { key: "check.expected.nvreg", params: { values: expected } },
+  };
+}
+
 // Include passing items too so successful task details show their actual readings.
 export function checkItems(rec: CheckRecord): CheckParams[] {
   const out = [refreshParams(rec), versionParams(rec)];
   if (rec.load_order) out.push(loadOrderParams(rec.load_order));
+  if (rec.nvreg) out.push(nvregParams(rec.nvreg));
   return out;
 }
 
@@ -376,6 +439,7 @@ export function checkFailureItems(rec: CheckRecord): CheckParams[] {
   if (!rec.refresh_ok) out.push(refreshParams(rec));
   if (!rec.version_ok) out.push(versionParams(rec));
   if (rec.load_order && !rec.load_order.vfio_pci_first) out.push(loadOrderParams(rec.load_order));
+  if (rec.nvreg && !rec.nvreg.ok) out.push(nvregParams(rec.nvreg));
   return out;
 }
 

@@ -65,3 +65,17 @@ Shell button has nothing to start.
 - The community-patched driver does not support user I/O memory mappings and cannot load with
   IBT enabled; display hotplug behavior may differ. Kepler loading, display, and CUDA workloads
   have not been verified. Follow the warnings for the selected source.
+- Kernel module parameter configuration (`NVreg_*`) is strictly closed to 4 safe whitelisted
+  integer parameters (`NVreg_EnableResizableBar`, `NVreg_DynamicPowerManagement`,
+  `NVreg_EnableStreamMemOPs`, and proprietary-only `NVreg_EnableGpuFirmware`). Arbitrary keys,
+  policy-excluded `NVreg_UsePageAttributeTable`, and dangerous parameters
+  (`NVreg_TemporaryFilePath`, `NVreg_RegistryDwords*`,
+  `NVreg_InitializeSystemMemoryAllocations=0`, `NVreg_EnableDbgBreakpoint`,
+  `NVreg_ModifyDeviceFiles`, `NVreg_DeviceFile*`, `NVreg_RestrictProfilingToAdminUsers`,
+  `NVreg_EnableDebuggerInterface`) are rejected at the JSON boundary (requiring a JSON object),
+  during state validation, and when parsing `/usr/lib/modprobe.d/nvm-nvreg.conf`. Configuration
+  is baked into `nvidia.raw` under `/usr/lib/modprobe.d/nvm-nvreg.conf` without modifying
+  `/etc/modprobe.d/nvidia.conf`, verified against exact expected bytes before row delivery, and
+  verified against `/proc/driver/nvidia/params` (`<ShortName>: <u32>`) after driver switch with
+  automatic rollback to the saved original on mismatch, missing file/key, duplicate key,
+  unreadable file, or malformed reading.

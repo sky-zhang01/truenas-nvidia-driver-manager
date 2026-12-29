@@ -4,6 +4,26 @@
 
 每个版本开头先用一句话说明这一版对你的影响。下面先写「更新前」（只有需要你动手时才有），再依次是「新增」「变化」「修复」。最后一条如果有，是写给开发者的。
 
+## 0.4.3
+
+现在可以保存跨重启和升级保留的每卡 `nvidia-smi` 策略，也可以在构建驱动时按需配置四项白名单 `NVreg_*` 内核模块参数。
+
+新增：
+
+- 新增「显卡策略」页，在 `/var/lib/nvm/manager/gpu-policy.json` 保存每块显卡的持久化无头 `nvidia-smi` 控制：持久模式、功耗上限、GPU 核心锁定频率（Volta 及更新架构）和显存锁定频率（Ampere 及更新架构）。已保存的策略会在应用启动时、驱动更新或换回原版通过检查后自动套用，也可以在页面或通过 HTTP 接口按需执行，执行前按实时硬件范围校验，执行后读回核对。策略未管理的持久模式和功耗上限，仍回退到更新前快照。
+- 官网下载和手动上传构建驱动时，可按需配置四项白名单 `NVreg_*` 内核模块参数：`NVreg_EnableResizableBar`、`NVreg_DynamicPowerManagement`、`NVreg_EnableStreamMemOPs`，以及仅限闭源内核模块构建的 `NVreg_EnableGpuFirmware`。配置后会写入 `nvidia.raw` 中的 `/usr/lib/modprobe.d/nvm-nvreg.conf`（不改动 `/etc/modprobe.d/nvidia.conf`），驱动加载后逐项核对 `/proc/driver/nvidia/params`。任意一项读数不符或无法读取时，只有存在可用且校验值相符的已保存原版驱动，任务才会尝试换回原版驱动；否则任务失败，并保留替换后的驱动。主页会显示配置值与当前生效值，已保存的本地驱动也会保留并在切换后重新核对这些参数。
+
+变化：
+
+- TrueNAS 27.0 兼容调整：驱动替换、sysext 刷新和主机清理阶段会配合 TrueNAS 27.0 的协同 rootfs 保护锁；显卡占用列表会接受其他非空容器设备类型，不再因容器带有其他设备而失败。
+- 刷新了固定的 Debian 13（`trixie-slim`）构建镜像与 build-kit 软件包闭包；离线构建需要准备本版本更新后的镜像和软件包。官方索引无法读取时，手动上传的 NVIDIA Container Toolkit 回退版本更新为 `1.20.3-1`。
+- Web 静态资源改为启动时预计算 gzip 压缩和 ETag，并补充 `X-Content-Type-Options: nosniff`，接口错误响应附加 `Cache-Control: no-store`。
+
+修复：
+
+- 修复端到端驱动计划单飞测试的偶发失败。
+- 开发者：升级了 Rust、Node 和 Docker 构建基础依赖（含 `ssh-key` 0.7.1 与 TypeScript 7.1.2），精简了前后端热路径，在 Dockerfile 中增加了缓存的 Rust 依赖构建层，将 OSV 漏洞扫描扩展到内置 Debian build-kit 软件包，并把 `src/tasks.rs` 的单元测试模块移到文件末尾，使严格的 `cargo clippy` 在 Rust 1.101 及更新版本下通过。新增的接口与字段见[智能体说明](docs/agent.zh-CN.md)。
+
 ## 0.4.2
 
 更新驱动后，会把更新前开启的持久模式和改过的功耗上限设回去。

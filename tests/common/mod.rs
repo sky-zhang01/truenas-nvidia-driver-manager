@@ -350,6 +350,7 @@ pub fn sample_plan(
         gpus: Vec::new(),
         kernel_module_type: None,
         gpu_unlock_targets: Vec::new(),
+        nvreg: Default::default(),
     }
 }
 
@@ -748,6 +749,7 @@ pub fn release_scene(host: &FakeHost) {
         original_of: None,
         keep: None,
         gpu_unlock_targets: Vec::new(),
+        nvreg: Default::default(),
     };
     host.put_text(
         row.join("record.json").to_str().unwrap(),
@@ -789,6 +791,7 @@ pub fn release_scene(host: &FakeHost) {
         version_ok: true,
         passed: true,
         load_order: None,
+        nvreg: None,
     });
     truenas_nvidia_driver_manager::task_state::write(host, &paths, &l).unwrap();
 }
@@ -829,6 +832,7 @@ pub fn release_restore_scene(host: &FakeHost) {
         }),
         keep: Some(true),
         gpu_unlock_targets: Vec::new(),
+        nvreg: Default::default(),
     };
     host.put_text(
         row.join("record.json").to_str().unwrap(),

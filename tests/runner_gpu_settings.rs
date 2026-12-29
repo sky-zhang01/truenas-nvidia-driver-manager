@@ -37,6 +37,7 @@ fn scene() -> FakeHost {
         original_of: None,
         keep: None,
         gpu_unlock_targets: Vec::new(),
+        nvreg: Default::default(),
     };
     let row = paths.row_dir(&row_id);
     host.put_file(
@@ -381,6 +382,7 @@ fn add_original(host: &FakeHost) {
         fingerprint: None,
         keep: Some(true),
         gpu_unlock_targets: Vec::new(),
+        nvreg: Default::default(),
         original_of: Some(truenas_nvidia_driver_manager::drivers::OriginalOf {
             kernel: KERNEL.into(),
             truenas_version: TRUENAS_VERSION.into(),

@@ -12,9 +12,9 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${repo_root}"
 NVM_BUILD_KIT="${NVM_BUILD_KIT:?set NVM_BUILD_KIT}"
 
-image_ref="debian@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
-expected="sha256:567e3c17b188e21cd42aa5e1c55e16d8270f880ed8ea321dbd40f993467efc4c"
-index_digest="sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
+image_ref="debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979"
+expected="sha256:f1952adcbdce8c2687d152ce5685ae0e541bdbd73963e8a255f8f629ebf71b23"
+index_digest="sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979"
 actual=""
 if ! actual="$(docker image inspect -f '{{.Id}}' "${image_ref}" 2>/dev/null)"; then
     docker pull --platform linux/amd64 "${image_ref}"

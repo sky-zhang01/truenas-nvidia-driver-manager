@@ -68,6 +68,7 @@ fn world() -> World {
         gpus: Vec::new(),
         kernel_module_type: None,
         gpu_unlock_targets: vec!["0000:01:00.0".into()],
+        nvreg: Default::default(),
     };
     let ctx = RunCtx {
         host: Arc::new(host.clone()),

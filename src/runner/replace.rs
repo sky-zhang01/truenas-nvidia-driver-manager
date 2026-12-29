@@ -1643,6 +1643,20 @@ fn finish_write(
     Ok(())
 }
 
+/// Acquire TrueNAS 27.0's cooperative rootfs protection lock when `/run/middleware`
+/// exists. On hosts without that directory (such as TrueNAS 25.10), returns `Ok(None)`.
+fn acquire_rootfs_protection_lock(
+    ctx: &RunCtx,
+    deadline: Option<std::time::Instant>,
+) -> Result<Option<Box<dyn crate::host::HostLock + Send>>, String> {
+    crate::host::acquire_cooperative_lock(
+        ctx.host.as_ref(),
+        Path::new(ROOTFS_PROTECTION_LOCK_PATH),
+        ROOTFS_PROTECTION_LOCK_WAIT,
+        deadline,
+    )
+}
+
 /// Success means `mv -T` has written the canonical file; failures
 /// before it restore the mount and actual unloads.
 pub fn write(
@@ -1657,9 +1671,35 @@ pub fn write(
     let mut temp_created = false;
     let mut mounted = false;
     let mut rename_uncertain = false;
-    let attempt = (|| -> Result<Input, ModuleError> {
-        let input = input(ctx, current.pass, original)
-            .map_err(|raw| write_failure(current.pass, WRITE_SOURCE_UNREADABLE, Some(raw), None))?;
+    let input = match input(ctx, current.pass, original)
+        .map_err(|raw| write_failure(current.pass, WRITE_SOURCE_UNREADABLE, Some(raw), None))
+    {
+        Ok(input) => input,
+        Err(failure) => return stopped(ctx, current, failure, false, false),
+    };
+    let _rootfs_lock = match acquire_rootfs_protection_lock(ctx, Some(current.deadline)) {
+        Ok(lock) => lock,
+        Err(msg) => {
+            // Do not call `stopped()` here: if `ctx.state.rootfs` is already set from a
+            // previous pass, `restore_readonly()` would invoke `zfs set` without the lock.
+            let failure = match remaining(ctx, current) {
+                Err(deadline_failure) => deadline_failure,
+                Ok(_) => write_failure(current.pass, WRITE_RW_MOUNT_NOT_CONFIRMED, Some(msg), None),
+            };
+            if failure.code != ErrorCode::ReplaceDeadlineExceeded
+                && !(failure.code == ErrorCode::RestoreNotWritten
+                    && failure.params["cause"] == "deadline")
+            {
+                ctx.log(
+                    LogKey::WriteStopped,
+                    json!({"write_reason": failure.params["write_reason"].clone()}),
+                );
+            }
+            rollback_unloaded(ctx, current);
+            return Err(ModuleError::Failure(failure));
+        }
+    };
+    let attempt = (|| -> Result<(), ModuleError> {
         prepare_rootfs(ctx, current)?;
         prepare_rw_mount(ctx, current, &input, &mut mounted)?;
 
@@ -1692,10 +1732,10 @@ pub fn write(
             &mut expired,
             &mut rename_uncertain,
         )?;
-        Ok(input)
+        Ok(())
     })();
-    let input = match attempt {
-        Ok(input) => input,
+    match attempt {
+        Ok(()) => {}
         Err(ModuleError::Failure(failure)) => {
             return stopped(ctx, current, failure, temp_created, mounted);
         }
@@ -1704,7 +1744,7 @@ pub fn write(
             return Err(ModuleError::StateNotPersisted);
         }
         Err(other) => return Err(other),
-    };
+    }
     finish_write(ctx, current, &input, mounted, rename_uncertain)
 }
 
@@ -1715,6 +1755,9 @@ pub fn refresh(ctx: &mut RunCtx, current: &ModulePass) -> crate::runner::check::
         Pass::Update => Phase::Refresh,
         Pass::Restore => Phase::RestoreRefresh,
     });
+    // Best-effort coordination with TrueNAS 27.0 middleware during sysext refresh + ldconfig:
+    // never leave a newly written canonical image unrefreshed if the external lock is stuck.
+    let _rootfs_lock = acquire_rootfs_protection_lock(ctx, None).ok().flatten();
     let (before, before_reason) = crate::runner::check::sysext_since(ctx);
     let _ = ctx.cmd(&Cmd::new(At::Host, "systemd-sysext", HOST_CMD_TIMEOUT).arg("unmerge"));
     let unmerge_confirmed = matches!(

@@ -582,16 +582,16 @@ pub fn build(pages: &[(Version, Page)], installer: &Installer) -> Result<Vec<Ent
             }
         }
     }
-    for (v, page) in pages {
-        for (device, branch) in &page.legacy {
-            for (v2, page2) in pages {
-                if page2.supported.contains(device) && v2.major() > *branch {
+    for (v2, page2) in pages {
+        let major2 = v2.major();
+        for device in &page2.supported {
+            if let Some((branch, first_legacy_ver)) = legacy_branch.get(device) {
+                if major2 > *branch {
                     return Err(BuildError {
                         device: *device,
                         version: v2.text().to_string(),
                         reason: format!(
-                            "in the supported section but legacy_{branch}.xx in {}",
-                            v.text()
+                            "in the supported section but legacy_{branch}.xx in {first_legacy_ver}"
                         ),
                     });
                 }
@@ -631,6 +631,20 @@ pub fn build(pages: &[(Version, Page)], installer: &Installer) -> Result<Vec<Ent
         }
     }
 
+    let mut first_supported: BTreeMap<u16, &Version> = BTreeMap::new();
+    for (v, page) in pages {
+        for &device in &page.supported {
+            first_supported
+                .entry(device)
+                .and_modify(|cur| {
+                    if v < *cur {
+                        *cur = v;
+                    }
+                })
+                .or_insert(v);
+        }
+    }
+
     let mut entries = Vec::with_capacity(devices.len());
     for device in devices {
         let in_newest = lists(newest, device);
@@ -660,11 +674,7 @@ pub fn build(pages: &[(Version, Page)], installer: &Installer) -> Result<Vec<Ent
             None if in_newest => None,
             None => Some(source_version.major()),
         };
-        let first = pages
-            .iter()
-            .filter(|(_, page)| page.supported.contains(&device))
-            .map(|(v, _)| v.clone())
-            .min();
+        let first = first_supported.get(&device).map(|v| (*v).clone());
         entries.push(Entry {
             device,
             name,

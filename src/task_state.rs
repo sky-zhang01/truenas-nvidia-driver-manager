@@ -130,6 +130,16 @@ pub enum RowKind {
     Original,
 }
 
+impl RowKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RowKind::Official => "official",
+            RowKind::Upload => "upload",
+            RowKind::Original => "original",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OriginalChoice {
@@ -259,6 +269,9 @@ pub struct Plan {
     /// The PCI addresses the tensor unlock is applied to; non-empty means the update carries it.
     #[serde(default)]
     pub gpu_unlock_targets: Vec<String>,
+    /// Whitelisted safe `NVreg_*` kernel module parameters baked into `nvm-nvreg.conf`.
+    #[serde(default, skip_serializing_if = "crate::nvreg::NvregParams::is_empty")]
+    pub nvreg: crate::nvreg::NvregParams,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,6 +438,9 @@ pub struct CheckRecord {
     /// The load-order item of an update with the unlock rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_order: Option<LoadOrderRecord>,
+    /// The `/proc/driver/nvidia/params` check of an update carrying `nvreg` params.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvreg: Option<crate::nvreg::NvregCheckRecord>,
 }
 
 /// What `modprobe --show-depends nvidia` and the isolation file say about the next boot.
@@ -699,6 +715,7 @@ impl TaskState {
             }
         }
         self.load_orders_ok()?;
+        self.nvreg_checks_ok()?;
         // SUCCEEDED and STOCK_RESTORED must carry both check readings.
         match self.status {
             Status::Succeeded => {
@@ -738,6 +755,23 @@ impl TaskState {
                     return Err("passed check without vfio-pci first".into());
                 }
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The NVreg procfs (`/proc/driver/nvidia/params`) check belongs to an update check, must be
+    /// internally consistent, and a check that failed it has not passed.
+    fn nvreg_checks_ok(&self) -> Result<(), String> {
+        for check in &self.checks {
+            if let Some(nvreg) = &check.nvreg {
+                if check.pass == Pass::Restore {
+                    return Err("restore check with nvreg".into());
+                }
+                nvreg.validate()?;
+                if !nvreg.ok && check.passed {
+                    return Err("passed check with failed nvreg".into());
+                }
             }
         }
         Ok(())
@@ -817,6 +851,13 @@ fn validate_unlock_targets(targets: &[String]) -> Result<(), String> {
 impl Validate for Plan {
     fn validate(&self) -> Result<(), String> {
         validate_unlock_targets(&self.gpu_unlock_targets)?;
+        self.nvreg.validate()?;
+        if !matches!(self.source, PlanSource::Local { .. })
+            && self.nvreg.enable_gpu_firmware.is_some()
+            && self.kernel_module_type != Some(KernelModuleType::Proprietary)
+        {
+            return Err("NVreg_EnableGpuFirmware requires proprietary kernel modules".into());
+        }
         if crate::facts::parse_version(&self.version).is_none() {
             return Err("bad version".into());
         }
@@ -1086,34 +1127,34 @@ pub fn log_tail(h: &dyn Host, p: &Paths, id: &str, after: Option<u64>) -> LogTai
         Some(pos) => pos as usize,
         None => 0,
     };
-    let mut complete: Vec<(usize, &[u8])> = Vec::new();
-    let mut line_start = 0usize;
-    for (i, b) in bytes.iter().enumerate() {
-        if *b == b'\n' {
-            complete.push((line_start, &bytes[line_start..i]));
-            line_start = i + 1;
-        }
-    }
-    let next = line_start as u64;
+    let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let next = end as u64;
     let mut parsed: Vec<LogLine> = Vec::new();
     if after.is_some() && !reset {
-        for (start_pos, line) in &complete {
-            if *start_pos < start {
-                continue;
+        let mut scan_from = start;
+        if scan_from > 0 && scan_from <= end && bytes[scan_from - 1] != b'\n' {
+            scan_from = bytes[scan_from..end]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(end, |rel| scan_from + rel + 1);
+        }
+        if scan_from < end {
+            for line in bytes[scan_from..end - 1].split(|&b| b == b'\n') {
+                if let Ok(l) = serde_json::from_slice::<LogLine>(line) {
+                    parsed.push(l);
+                }
             }
+        }
+    } else if end > 0 {
+        for line in bytes[..end - 1].rsplit(|&b| b == b'\n') {
             if let Ok(l) = serde_json::from_slice::<LogLine>(line) {
                 parsed.push(l);
+                if parsed.len() == LOG_TAIL_LINES {
+                    break;
+                }
             }
         }
-    } else {
-        let mut tmp: Vec<LogLine> = Vec::new();
-        for (_, line) in &complete {
-            if let Ok(l) = serde_json::from_slice::<LogLine>(line) {
-                tmp.push(l);
-            }
-        }
-        let take = tmp.len().saturating_sub(LOG_TAIL_LINES);
-        parsed = tmp.split_off(take);
+        parsed.reverse();
     }
     LogTail {
         lines: parsed,
@@ -1161,16 +1202,6 @@ pub fn state_file_id(name: &str) -> Option<&str> {
     }
 }
 
-/// The `{key, params}` object used inside `error.params.reason`.
-pub fn reason_json(key: &str, params: Value) -> Value {
-    json!({ "key": key, "params": params })
-}
-
-/// Path helper used by tests and readers.
-pub fn state_path(p: &Paths, id: &str) -> std::path::PathBuf {
-    p.state(id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1192,6 +1223,7 @@ mod tests {
             }],
             kernel_module_type: Some(KernelModuleType::Open),
             gpu_unlock_targets: Vec::new(),
+            nvreg: Default::default(),
         }
     }
 
@@ -1207,6 +1239,7 @@ mod tests {
             version_ok: true,
             passed: true,
             load_order: None,
+            nvreg: None,
         }
     }
 
@@ -1587,6 +1620,7 @@ mod tests {
             version_ok: false,
             passed: false,
             load_order: None,
+            nvreg: None,
         });
         assert_readback(&st);
         st.error = Some(ErrorRecord::new(
@@ -1665,5 +1699,55 @@ mod tests {
         store::prepare_dirs(&RealHost::on_host(), &p).unwrap();
         let read = read(&RealHost::on_host(), &p, "20260928T101530Z-3f9a0c12");
         assert!(matches!(read, JsonRead::Missing));
+    }
+
+    #[test]
+    fn nvreg_plan_and_check_validation_and_backward_compatibility() {
+        let mut st = new_state("20260928T101530Z-3f9a0c12", 1, sample_plan(), Phase::Check);
+        let serialized = serde_json::to_value(&st).unwrap();
+        assert!(serialized["plan"].get("nvreg").is_none());
+        let decoded: TaskState = serde_json::from_value(serialized).unwrap();
+        assert!(decoded.plan.as_ref().unwrap().nvreg.is_empty());
+
+        // Proprietary gate on non-local plans.
+        st.plan.as_mut().unwrap().nvreg.enable_gpu_firmware = Some(0);
+        assert!(st.validate().is_err());
+        st.plan.as_mut().unwrap().kernel_module_type = Some(KernelModuleType::Proprietary);
+        assert!(st.validate().is_ok());
+
+        // Update check with nvreg passes when ok, fails validation if passed==true && !ok.
+        let mut check = passing_check(Pass::Update, "580.178.04");
+        check.nvreg = Some(crate::nvreg::NvregCheckRecord {
+            items: vec![crate::nvreg::NvregCheckItem {
+                name: crate::nvreg::PARAM_ENABLE_GPU_FIRMWARE.into(),
+                expected: 0,
+                observed: ReadingJson::value(0),
+                ok: true,
+            }],
+            ok: true,
+        });
+        st.checks.push(check);
+        assert!(st.validate().is_ok());
+
+        st.checks[0].nvreg.as_mut().unwrap().items[0].observed = ReadingJson::value(1);
+        st.checks[0].nvreg.as_mut().unwrap().items[0].ok = false;
+        st.checks[0].nvreg.as_mut().unwrap().ok = false;
+        assert!(st.validate().is_err());
+        st.checks[0].passed = false;
+        assert!(st.validate().is_ok());
+
+        // Restore check must never carry nvreg.
+        let mut restore = passing_check(Pass::Restore, "580.173.02");
+        restore.nvreg = Some(crate::nvreg::NvregCheckRecord {
+            items: vec![crate::nvreg::NvregCheckItem {
+                name: crate::nvreg::PARAM_ENABLE_RESIZABLE_BAR.into(),
+                expected: 1,
+                observed: ReadingJson::value(1),
+                ok: true,
+            }],
+            ok: true,
+        });
+        st.checks = vec![restore];
+        assert!(st.validate().is_err());
     }
 }

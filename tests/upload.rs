@@ -1165,7 +1165,7 @@ async fn toolkit_download_version_falls_back_when_index_cannot_be_validated() {
             .set_curl(TOOLKIT_INDEX_URL, status, index.as_bytes());
         let (status, body) = get(&app, "/api/uploads/toolkit-version", Some(&cookie)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body, json!({"version": "1.20.1-1", "fallback": true}));
+        assert_eq!(body, json!({"version": "1.20.3-1", "fallback": true}));
     }
 }
 

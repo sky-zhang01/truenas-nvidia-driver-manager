@@ -83,10 +83,10 @@ changing the app. Set `image:` to the desired published GHCR version and save th
 tracking `latest`, use Update if TrueNAS offers it (Apps → Installed, click your app, then on the Application Info card choose ⋮ → Update), or click Edit and change the tag to select a release.
 Keep the same data mount: credentials, task records, and local drivers live there.
 
-The image tag is the word after the last colon in the image address. To stay on a fixed version, change `latest` to a version number, for example `ghcr.io/sky-zhang01/truenas-nvidia-driver-manager:0.4.1`. To check that an image comes from this repository, run:
+The image tag is the word after the last colon in the image address. To stay on a fixed version, change `latest` to a version number, for example `ghcr.io/sky-zhang01/truenas-nvidia-driver-manager:0.4.3`. To check that an image comes from this repository, run:
 
 ```bash
-gh attestation verify oci://ghcr.io/sky-zhang01/truenas-nvidia-driver-manager:0.4.1 --repo sky-zhang01/truenas-nvidia-driver-manager
+gh attestation verify oci://ghcr.io/sky-zhang01/truenas-nvidia-driver-manager:0.4.3 --repo sky-zhang01/truenas-nvidia-driver-manager
 ```
 
 Changing the app does not change the NVIDIA driver on the host. To get the original driver back, do that in Local drivers first.
@@ -130,11 +130,11 @@ build from an uploaded installer requires all of the following:
 
    ```bash
    set -e
-   BUILD_IMAGE='debian@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f'
+   BUILD_IMAGE='debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979'
    docker pull --platform linux/amd64 "$BUILD_IMAGE"
    BUILD_IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$BUILD_IMAGE")
    case "$BUILD_IMAGE_ID" in
-     sha256:567e3c17b188e21cd42aa5e1c55e16d8270f880ed8ea321dbd40f993467efc4c|sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f) ;;
+     sha256:f1952adcbdce8c2687d152ce5685ae0e541bdbd73963e8a255f8f629ebf71b23|sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979) ;;
      *) printf 'Unexpected build image ID: %s\n' "$BUILD_IMAGE_ID" >&2; exit 1 ;;
    esac
    docker save -o debian-trixie-slim-amd64.tar "$BUILD_IMAGE_ID"
@@ -145,13 +145,13 @@ build from an uploaded installer requires all of the following:
 
    ```bash
    docker load -i debian-trixie-slim-amd64.tar
-   docker image inspect -f '{{.Id}}' sha256:567e3c17b188e21cd42aa5e1c55e16d8270f880ed8ea321dbd40f993467efc4c ||
-     docker image inspect -f '{{.Id}}' sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+   docker image inspect -f '{{.Id}}' sha256:f1952adcbdce8c2687d152ce5685ae0e541bdbd73963e8a255f8f629ebf71b23 ||
+     docker image inspect -f '{{.Id}}' sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
    ```
 
    The first lookup may report a missing image; the second then checks the other ID. Stop if
-   both fail. The printed ID must be `sha256:567e3c17b188e21cd42aa5e1c55e16d8270f880ed8ea321dbd40f993467efc4c` or
-   `sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f`; stores can report different IDs for the same pinned content.
+   both fail. The printed ID must be `sha256:f1952adcbdce8c2687d152ce5685ae0e541bdbd73963e8a255f8f629ebf71b23` or
+   `sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979`; stores can report different IDs for the same pinned content.
    The manager checks the reference and both known IDs before trying a pull.
 2. The fixed Debian package set from this release. At the repository root on an online computer:
 
@@ -169,7 +169,7 @@ build from an uploaded installer requires all of the following:
    The `-no-compat32` installer leaves out 32-bit libraries TrueNAS does not need; the full
    installer without that suffix also works but is larger. Each row in the manual-upload
    window provides a download link that opens in a new tab. The toolkit version is the newest
-   version with all four packages in NVIDIA's official Packages index, with `1.20.1-1` used
+   version with all four packages in NVIDIA's official Packages index, with `1.20.3-1` used
    if the index cannot be read. Driver 615 or later needs toolkit 1.20.1 or newer. Before uploading, calculate
    checksums on the computer holding the files and compare them with your trusted source:
 

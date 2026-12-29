@@ -2,7 +2,10 @@ import { test, expect, type Locator, type Page } from "./local-test.js";
 import { BASE, setScenario, signIn } from "./helpers.js";
 
 const CHECK = /^Check and continue$|^检查并继续$/;
-const ROW_CHECK = /Check this version and continue|用这个版本检查并继续|换回此版本|Restore this version/;
+const ROW_CHECK = {
+  zh: /用这个版本检查并继续|换回此版本/,
+  en: /Check this version and continue|Restore this version/,
+} as const;
 const packages = ["libnvidia-container1", "libnvidia-container-tools", "nvidia-container-toolkit-base", "nvidia-container-toolkit"];
 const run = { name: "driver.run", mimeType: "application/octet-stream", buffer: Buffer.from('#!/bin/sh\nlabel="NVIDIA Accelerated Graphics Driver for Linux-x86_64 580.178.04"\n' + "x".repeat(4096)) };
 const deb = (name: string) => ({ name: `${name}.deb`, mimeType: "application/octet-stream", buffer: Buffer.from(`NVM_TEST_DEB\nPackage: ${name}\nVersion: 1.20.1-1\nArchitecture: amd64\n`) });
@@ -32,7 +35,7 @@ async function ready(dialog: Locator) {
   await expect(dialog.locator("#upload-files")).toBeEnabled();
 }
 
-for (const language of ["zh", "en"]) {
+for (const language of ["zh", "en"] as const) {
   test(`one confirmation dismiss control survives a rejected submission in ${language}`, async ({ page }) => {
     await start(page, language);
     await page.selectOption("#version-select", "580.178.04");
@@ -148,7 +151,9 @@ for (const language of ["zh", "en"]) {
 
   test(`driver plans are single flight across rows and can resume after cancellation in ${language}`, async ({ page }) => {
     await start(page, language, "drivers_rows", "drivers");
-    const buttons = page.locator("table.drivers tbody button").filter({ hasText: ROW_CHECK });
+    const rowCheck = ROW_CHECK[language];
+    const buttons = page.locator("table.drivers tbody button").filter({ hasText: rowCheck });
+    await expect(page.locator("table.drivers tbody button:enabled").filter({ hasText: rowCheck }).nth(1)).toBeVisible();
     const enabled = await buttons.evaluateAll((nodes) => nodes.map((node, i) => !(node as HTMLButtonElement).disabled ? i : -1).filter((i) => i >= 0));
     expect(enabled.length).toBeGreaterThan(1);
     const first = buttons.nth(enabled[0]), second = buttons.nth(enabled[1]);

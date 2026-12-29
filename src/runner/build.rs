@@ -225,6 +225,7 @@ pub struct BuildRun<'a> {
     pub module_type: Option<crate::catalog::KernelModuleType>,
     pub community_patch: bool,
     pub gpu_unlock: bool,
+    pub nvreg: bool,
     pub compiler: &'a str,
 }
 
@@ -283,6 +284,9 @@ fn build_env_vars(run: &BuildRun) -> Vec<String> {
     }
     if run.gpu_unlock {
         env.push("NVM_GPU_UNLOCK=1".to_string());
+    }
+    if run.nvreg {
+        env.push("NVM_NVREG_CONF=1".to_string());
     }
     env
 }
@@ -375,6 +379,7 @@ pub fn build(ctx: &mut RunCtx, env: &BuildEnv, compiler: &str) -> Result<(), Bui
     // The build script is part of the program now; the container reads it from
     // the task's read-only `in` directory.
     build_env::write_build_script(ctx)?;
+    build_env::write_nvreg_conf(ctx)?;
     let plan = ctx.state.plan.as_ref().unwrap();
     let image_id = env.image_id.clone();
     let module_type = plan.kernel_module_type;
@@ -384,6 +389,7 @@ pub fn build(ctx: &mut RunCtx, env: &BuildEnv, compiler: &str) -> Result<(), Bui
         &plan.kernel,
     );
     let gpu_unlock = !plan.gpu_unlock_targets.is_empty();
+    let nvreg = !plan.nvreg.is_empty();
     let planned_kernel = plan.kernel.clone();
     let id = ctx.id.clone();
     let data_dir = ctx.paths.root.clone();
@@ -416,11 +422,13 @@ pub fn build(ctx: &mut RunCtx, env: &BuildEnv, compiler: &str) -> Result<(), Bui
         module_type,
         community_patch,
         gpu_unlock,
+        nvreg,
         compiler,
     });
     run_build_container(ctx, argv, &id)?;
     let artifact = check_artifact(ctx, &kernel)?;
     crate::gpu_unlock::artifact::check_gpu_unlock(ctx, &kernel, &artifact)?;
+    crate::nvreg::check_artifact(ctx, &artifact)?;
     if gpu_unlock {
         crate::runner::unlock_preload::after_build(ctx, &kernel)?;
     }
@@ -909,6 +917,7 @@ pub fn deliver(ctx: &mut RunCtx, artifact: &Artifact) -> Result<String, BuildFai
         original_of: None,
         keep: None,
         gpu_unlock_targets: plan.gpu_unlock_targets.clone(),
+        nvreg: plan.nvreg.clone(),
     };
     let bytes = match serde_json::to_vec_pretty(&record) {
         Ok(b) => b,
@@ -1034,6 +1043,7 @@ mod tests {
             module_type: Some(crate::catalog::KernelModuleType::Open),
             community_patch: false,
             gpu_unlock: false,
+            nvreg: false,
             compiler: "gcc-12",
         });
         let text: Vec<String> = argv
@@ -1078,6 +1088,7 @@ mod tests {
             module_type: None,
             community_patch: true,
             gpu_unlock: true,
+            nvreg: true,
             compiler: "gcc-14",
         });
         let text: Vec<String> = no_type
@@ -1098,6 +1109,25 @@ mod tests {
         assert!(!argv
             .iter()
             .any(|a| a.to_string_lossy().contains("gpu-unlock")));
+        assert!(!argv
+            .iter()
+            .any(|a| a.to_string_lossy().contains("NVM_NVREG_CONF")));
+        assert!(text.contains(&"NVM_NVREG_CONF=1".to_string()));
+    }
+
+    #[test]
+    fn the_nvreg_step_and_failure_are_machine_lines() {
+        assert_eq!(
+            parse_machine_line(b"NVM:STEP:nvreg_install"),
+            Some(MachineLine::Step("nvreg_install".into()))
+        );
+        assert_eq!(
+            parse_machine_line(format!("NVM:FAIL:{BUILD_NVREG_INSTALL_FAILED}").as_bytes()),
+            Some(MachineLine::Fail(BUILD_NVREG_INSTALL_FAILED.into()))
+        );
+        let script = include_str!("../../docker/build-driver.sh");
+        assert!(script.contains("step nvreg_install"));
+        assert!(script.contains("fail nvreg_install_failed"));
     }
 
     #[test]

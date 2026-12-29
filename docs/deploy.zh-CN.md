@@ -46,10 +46,10 @@
 
 先备份数据目录、记下当前镜像标签，并等待任务结束，再改应用。把 `image:` 改为所需的已发布 GHCR 版本并保存。跟随 `latest` 时，TrueNAS 提示有新镜像就点「更新」（打开应用 → 已安装，点你的应用，在应用信息卡片上选 ⋮ → 更新），也可点编辑，改标签选择具体版本。保留相同数据挂载，账号凭证、任务记录和本地驱动都在其中。
 
-镜像标签是镜像地址里最后一个冒号后面的名字。想固定版本，就把 `latest` 改成版本号，例如 `ghcr.io/sky-zhang01/truenas-nvidia-driver-manager:0.4.1`。要核对镜像确实来自本仓库，运行：
+镜像标签是镜像地址里最后一个冒号后面的名字。想固定版本，就把 `latest` 改成版本号，例如 `ghcr.io/sky-zhang01/truenas-nvidia-driver-manager:0.4.3`。要核对镜像确实来自本仓库，运行：
 
 ```bash
-gh attestation verify oci://ghcr.io/sky-zhang01/truenas-nvidia-driver-manager:0.4.1 --repo sky-zhang01/truenas-nvidia-driver-manager
+gh attestation verify oci://ghcr.io/sky-zhang01/truenas-nvidia-driver-manager:0.4.3 --repo sky-zhang01/truenas-nvidia-driver-manager
 ```
 
 改应用本身，不会改变主机上的 NVIDIA 驱动。如果要换回原版驱动，请先在本地驱动里做。
@@ -81,11 +81,11 @@ docker load -i truenas-nvidia-driver-manager.tar
 
    ```bash
    set -e
-   BUILD_IMAGE='debian@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f'
+   BUILD_IMAGE='debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979'
    docker pull --platform linux/amd64 "$BUILD_IMAGE"
    BUILD_IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$BUILD_IMAGE")
    case "$BUILD_IMAGE_ID" in
-     sha256:567e3c17b188e21cd42aa5e1c55e16d8270f880ed8ea321dbd40f993467efc4c|sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f) ;;
+     sha256:f1952adcbdce8c2687d152ce5685ae0e541bdbd73963e8a255f8f629ebf71b23|sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979) ;;
      *) printf 'Unexpected build image ID: %s\n' "$BUILD_IMAGE_ID" >&2; exit 1 ;;
    esac
    docker save -o debian-trixie-slim-amd64.tar "$BUILD_IMAGE_ID"
@@ -95,11 +95,11 @@ docker load -i truenas-nvidia-driver-manager.tar
 
    ```bash
    docker load -i debian-trixie-slim-amd64.tar
-   docker image inspect -f '{{.Id}}' sha256:567e3c17b188e21cd42aa5e1c55e16d8270f880ed8ea321dbd40f993467efc4c ||
-     docker image inspect -f '{{.Id}}' sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+   docker image inspect -f '{{.Id}}' sha256:f1952adcbdce8c2687d152ce5685ae0e541bdbd73963e8a255f8f629ebf71b23 ||
+     docker image inspect -f '{{.Id}}' sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
    ```
 
-   第一次查找可能提示镜像不存在，此时第二次会查另一个 ID；两次都失败则停止。输出必须为 `sha256:567e3c17b188e21cd42aa5e1c55e16d8270f880ed8ea321dbd40f993467efc4c` 或 `sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f`，不同镜像存储可能用不同 ID 标识同一份固定内容。程序会依次查引用及两个已知 ID，全部缺失才尝试拉取。
+   第一次查找可能提示镜像不存在，此时第二次会查另一个 ID；两次都失败则停止。输出必须为 `sha256:f1952adcbdce8c2687d152ce5685ae0e541bdbd73963e8a255f8f629ebf71b23` 或 `sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979`，不同镜像存储可能用不同 ID 标识同一份固定内容。程序会依次查引用及两个已知 ID，全部缺失才尝试拉取。
 2. 当前版本固定的 Debian 软件包。在联网电脑的仓库根目录执行：
 
    ```bash
@@ -107,7 +107,7 @@ docker load -i truenas-nvidia-driver-manager.tar
    ```
 
    将所得 `.deb` 文件传到主机的 `<data-directory>/manager/build-kit/`。工具和程序会按内置清单核对文件名、字节数和 SHA-256。程序也复用 `manager/build-kit-cache/` 中校验通过的文件。缺失或不匹配时会尝试下载，离线前请备齐。
-3. 一个可信的 `NVIDIA-Linux-x86_64-<version>-no-compat32.run` 安装包与四个 toolkit `.deb`：`libnvidia-container1`、`libnvidia-container-tools`、`nvidia-container-toolkit`、`nvidia-container-toolkit-base`。4 个包都须为 amd64 且版本一致，不要选择 `-dev`、`-dbg` 等包。`-no-compat32` 不含 TrueNAS 用不到的 32 位库；不带该后缀的完整安装包也能用，但更大。手动上传窗口为每个文件提供下载链接，在新标签页打开；toolkit 版本取自 NVIDIA 官方 Packages 索引中 4 包齐全的最新版本，索引无法读取时使用 `1.20.1-1`。驱动 615 及以上需要 toolkit 1.20.1 或更新。上传前在存放文件的电脑上计算校验值，并与可信来源比较：
+3. 一个可信的 `NVIDIA-Linux-x86_64-<version>-no-compat32.run` 安装包与四个 toolkit `.deb`：`libnvidia-container1`、`libnvidia-container-tools`、`nvidia-container-toolkit`、`nvidia-container-toolkit-base`。4 个包都须为 amd64 且版本一致，不要选择 `-dev`、`-dbg` 等包。`-no-compat32` 不含 TrueNAS 用不到的 32 位库；不带该后缀的完整安装包也能用，但更大。手动上传窗口为每个文件提供下载链接，在新标签页打开；toolkit 版本取自 NVIDIA 官方 Packages 索引中 4 包齐全的最新版本，索引无法读取时使用 `1.20.3-1`。驱动 615 及以上需要 toolkit 1.20.1 或更新。上传前在存放文件的电脑上计算校验值，并与可信来源比较：
 
    ```bash
    sha256sum NVIDIA-Linux-x86_64-*.run *.deb

@@ -187,3 +187,32 @@ fn supported_kernel_scenes_keep_compiler_and_instance_api_in_sync_across_resets(
         assert_eq!(called("virt.instance.query"), fallback);
     }
 }
+
+#[test]
+fn container_query_skips_unknown_non_empty_dtype_and_rejects_missing_or_empty_dtype() {
+    let host = default_host();
+    host.set_midclt("call container.query", FakeOutput::stdout(r#"[
+      {"id":1,"name":"with-tpm","status":{"state":"RUNNING"},"devices":[{"attributes":{"dtype":"TPM"}},{"attributes":{"dtype":"PROXY"}},{"attributes":{"dtype":"GPU","gpu_type":"NVIDIA","pci_address":"0000:01:00.0"}}]}
+    ]"#));
+    let result = list(&host, Duration::from_secs(2));
+    assert!(result.errors.is_empty(), "{result:?}");
+    assert_eq!(result.users.len(), 1);
+    assert_eq!(result.users[0].name, "with-tpm");
+
+    for bad_devices in [
+        r#"[{"attributes":{}}]"#,
+        r#"[{"attributes":{"dtype":""}}]"#,
+        r#"[{"attributes":{"dtype":123}}]"#,
+    ] {
+        let host = default_host();
+        host.set_midclt(
+            "call container.query",
+            FakeOutput::stdout(&format!(
+                r#"[{{"id":1,"name":"bad","status":{{"state":"RUNNING"}},"devices":{bad_devices}}}]"#
+            )),
+        );
+        let result = list(&host, Duration::from_secs(2));
+        assert_eq!(result.errors.len(), 1, "{bad_devices}: {result:?}");
+        assert_eq!(result.errors[0].reason.key, "reason.format_unrecognized");
+    }
+}

@@ -17,12 +17,48 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::body::Bytes;
+use axum::extract::{FromRequest, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response as AxumResponse;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::Router;
+
+struct Json<T>(T);
+
+impl<S, T> FromRequest<S> for Json<T>
+where
+    S: Send + Sync,
+    T: serde::de::DeserializeOwned,
+{
+    type Rejection = StatusCode;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let bytes = Bytes::from_request(req, state)
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        serde_json::from_slice(&bytes)
+            .map(Json)
+            .map_err(|_| StatusCode::BAD_REQUEST)
+    }
+}
+
+impl<T: serde::Serialize> IntoResponse for Json<T> {
+    fn into_response(self) -> Response {
+        match serde_json::to_vec(&self.0) {
+            Ok(bytes) => (
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                )],
+                bytes,
+            )
+                .into_response(),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
+}
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -317,6 +353,7 @@ fn prepare(host: &FakeHost, scenario: &str) {
                     gpus: Vec::new(),
                     kernel_module_type: None,
                     gpu_unlock_targets: Vec::new(),
+                    nvreg: Default::default(),
                 },
                 Phase::Check,
             );
@@ -339,6 +376,7 @@ fn prepare(host: &FakeHost, scenario: &str) {
                 version_ok: true,
                 passed: true,
                 load_order: None,
+                nvreg: None,
             });
             task.validate().expect("valid README success fixture");
             let paths = Paths::new(HOST_DATA_DIR);
@@ -391,6 +429,7 @@ fn prepare(host: &FakeHost, scenario: &str) {
                     gpus: Vec::new(),
                     kernel_module_type: None,
                     gpu_unlock_targets: Vec::new(),
+                    nvreg: Default::default(),
                 },
                 truenas_nvidia_driver_manager::task_state::Phase::Download,
             );

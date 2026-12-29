@@ -29,6 +29,12 @@ pub const REPLACE_DEADLINE_MINUTES: u64 = 10;
 pub const READING_TIMEOUT: Duration = Duration::from_secs(15);
 pub const HOST_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 pub const HOST_CMD_TIMEOUT: Duration = Duration::from_secs(180);
+/// Hard cap on the startup GPU policy application pass so a stalled host command cannot delay listening.
+pub const GPU_POLICY_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+/// Upper bound on distinct GPU entries persisted in `gpu-policy.json`.
+pub const MAX_POLICY_GPUS: usize = 64;
+/// Upper bound on locked clock frequencies in MHz accepted by validation.
+pub const MAX_CLOCK_MHZ: u32 = 100_000;
 /// How often an in-use unload re-reads `/proc/modules`.
 pub const UNLOAD_WAIT_POLL: Duration = Duration::from_millis(200);
 /// Longest one module waits after `rmmod` reports that it is in use.
@@ -101,6 +107,10 @@ pub const CONTROL_LOCK_NAME: &str = "control.lock";
 pub const EXECUTION_LOCK_NAME: &str = "execution.lock";
 pub const LOCK_DIR_MODE: u32 = 0o700;
 pub const PRIVATE_FILE_MODE: u32 = 0o600;
+/// TrueNAS 27.0 middleware directory and rootfs protection flock path.
+pub const MIDDLEWARE_RUN_DIR: &str = "/run/middleware";
+pub const ROOTFS_PROTECTION_LOCK_PATH: &str = "/run/middleware/rootfs-protection.lock";
+pub const ROOTFS_PROTECTION_LOCK_WAIT: Duration = Duration::from_secs(30);
 
 // Lock reasons. The `admission.` prefix is kept: it is the stable spelling of
 // the lock protocol, not a deployment-admission state.
@@ -236,6 +246,7 @@ pub const REASON_CONNECT_FAILED: &str = "reason.connect_failed";
 pub const REASON_HTTP_STATUS: &str = "reason.http_status";
 pub const REASON_INDEX_UNRECOGNIZED: &str = "reason.index_unrecognized";
 pub const REASON_STARTUP_CHECK_FAILED: &str = "reason.startup_check_failed";
+pub const REASON_TASK_RUNNING: &str = "reason.task_running";
 
 pub const SAVE_CANONICAL_UNREADABLE: &str = "save.canonical_unreadable";
 pub const SAVE_WRITE_FAILED: &str = "save.write_failed";
@@ -300,6 +311,7 @@ pub const BUILD_KERNEL_MODULE_MISSING: &str = "kernel_module_missing";
 pub const BUILD_KERNEL_MODULE_INSTALL_FAILED: &str = "kernel_module_install_failed";
 pub const BUILD_GPU_UNLOCK_MODULE_BUILD_FAILED: &str = "gpu_unlock_module_build_failed";
 pub const BUILD_GPU_UNLOCK_INSTALL_FAILED: &str = "gpu_unlock_install_failed";
+pub const BUILD_NVREG_INSTALL_FAILED: &str = "nvreg_install_failed";
 
 pub const BUILD_SCRIPT_REASONS: &[&str] = &[
     BUILD_RUN_CHECK_FAILED,
@@ -316,6 +328,7 @@ pub const BUILD_SCRIPT_REASONS: &[&str] = &[
     BUILD_STAGE_COPY_FAILED,
     BUILD_GPU_UNLOCK_MODULE_BUILD_FAILED,
     BUILD_GPU_UNLOCK_INSTALL_FAILED,
+    BUILD_NVREG_INSTALL_FAILED,
     BUILD_RELEASE_WRITE_FAILED,
     BUILD_MKSQUASHFS_FAILED,
     BUILD_RESULT_WRITE_FAILED,
@@ -344,6 +357,8 @@ pub const BUILD_ARTIFACT_DELIVER_FAILED: &str = "artifact.deliver_failed";
 pub const BUILD_ARTIFACT_GPU_UNLOCK_MODULE: &str = "artifact.gpu_unlock_module";
 pub const BUILD_ARTIFACT_GPU_UNLOCK_FILES: &str = "artifact.gpu_unlock_files";
 pub const BUILD_ARTIFACT_GPU_UNLOCK_UNEXPECTED: &str = "artifact.gpu_unlock_unexpected";
+pub const BUILD_ARTIFACT_NVREG_FILES: &str = "artifact.nvreg_files";
+pub const BUILD_ARTIFACT_NVREG_UNEXPECTED: &str = "artifact.nvreg_unexpected";
 
 pub const SUBMIT_RUNNER_COPY_FAILED: &str = "submit.runner_copy_failed";
 pub const SUBMIT_STATE_UNWRITABLE: &str = "submit.state_unwritable";
@@ -351,7 +366,7 @@ pub const SUBMIT_TASK_DIR_FAILED: &str = "submit.task_dir_failed";
 pub const SUBMIT_UNIT_NOT_CREATED: &str = "submit.unit_not_created";
 pub const SUBMIT_EXEC_FAILED: &str = "submit.exec_failed";
 
-pub const BUILD_STEP_NAMES: [&str; 16] = [
+pub const BUILD_STEP_NAMES: [&str; 17] = [
     "check",
     "modules",
     "compiler",
@@ -362,6 +377,7 @@ pub const BUILD_STEP_NAMES: [&str; 16] = [
     "install_userspace",
     "install_kernel_module",
     "unlock_install",
+    "nvreg_install",
     "depmod",
     "capture",
     "toolkit",
@@ -473,6 +489,12 @@ string_codes! {
         SshKeyAdded => "ssh_key_added",
         SshKeyRemoved => "ssh_key_removed",
         AdmissionBlocked => "admission_blocked",
+        GpuPolicySaved => "gpu_policy_saved",
+        GpuPolicyApplied => "gpu_policy_applied",
+        GpuPolicyApplyFailed => "gpu_policy_apply_failed",
+        GpuPolicyReset => "gpu_policy_reset",
+        GpuPolicyUnreadable => "gpu_policy_unreadable",
+        GpuPolicySkipped => "gpu_policy_skipped",
     }
 }
 
@@ -522,6 +544,12 @@ impl Event {
             Event::AdmissionBlocked => "deployment admission blocked an operation",
             Event::SshKeyAdded => "SSH sign-in key registered",
             Event::SshKeyRemoved => "SSH sign-in key removed",
+            Event::GpuPolicySaved => "GPU policy saved",
+            Event::GpuPolicyApplied => "GPU policy applied",
+            Event::GpuPolicyApplyFailed => "GPU policy apply had failures",
+            Event::GpuPolicyReset => "GPU settings reset to defaults",
+            Event::GpuPolicyUnreadable => "GPU policy file could not be read",
+            Event::GpuPolicySkipped => "GPU policy startup apply skipped",
         }
     }
 

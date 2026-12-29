@@ -589,6 +589,7 @@ async fn cleanup_step_failure_reason_is_an_object() {
             version_ok: true,
             passed: true,
             load_order: None,
+            nvreg: None,
         });
         truenas_nvidia_driver_manager::task_state::write(
             &host,

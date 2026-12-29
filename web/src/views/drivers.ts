@@ -10,6 +10,7 @@ import {
 import {
   el,
   clear,
+  expand,
   expandText,
   formatDate,
   formatSize,
@@ -24,6 +25,7 @@ import { armUpdateCheckStatus, openCheckDialog, openConfirmDialog, renderPlanErr
 import { loginReadFailed, updateBlockedNode } from "./update.js";
 import { runPlanFlow } from "../plan-flow.js";
 import { guardSignedIn } from "../session-view.js";
+import { hasNvregParams } from "../nvreg.js";
 
 function sourceText(app: App, row: DriverRow): string {
   const lang = app.lang;
@@ -35,7 +37,11 @@ function sourceText(app: App, row: DriverRow): string {
     ? expandText("drivers.source.upload", { fingerprint: row.fingerprint ?? "" }, lang)
     : expandText(`drivers.source.${row.kind}`, {}, lang);
   const unlock = (row.gpu_unlock_targets ?? []).length > 0;
-  return unlock ? `${source} · ${expandText("drivers.source.unlock", {}, lang)}` : source;
+  const nvreg = hasNvregParams(row.nvreg);
+  let label = source;
+  if (unlock) label = `${label} · ${expandText("drivers.source.unlock", {}, lang)}`;
+  if (nvreg) label = `${label} · ${expandText("drivers.source.nvreg", {}, lang)}`;
+  return label;
 }
 
 function statusKey(status: string): string {
@@ -111,9 +117,14 @@ function openDeleteConfirm(app: App, container: HTMLElement, rows: DriverRow[], 
   const { errorBox, applyRemovedRows, refreshOrReport, focusAfterDelete } = deletion;
   if (rows.length === 0 || loginReadFailed(app)) return;
   const msgKey = rows.length === 1 ? "delete.confirm.one" : "delete.confirm";
-  const intro = renderNotice(msgKey, { row_count: rows.length }, lang);
-  const { dialog: dlg, show } = makeDialog({ title: intro.querySelector(".notice-title")?.textContent ?? "", trigger });
-  dlg.append(el("p", { text: intro.querySelector(".notice-body")?.textContent ?? "" }));
+  const intro = expand(msgKey, { row_count: rows.length }, lang);
+  const segText = (kind: "title" | "body"): string =>
+    intro.segments
+      .find((s) => s.kind === kind)
+      ?.nodes.map((n) => n.text)
+      .join("") ?? "";
+  const { dialog: dlg, show } = makeDialog({ title: segText("title"), trigger });
+  dlg.append(el("p", { text: segText("body") }));
 
   const table = el("table", { class: "confirm-table" });
   const headRow = el("tr", {});
@@ -334,7 +345,7 @@ function mountDriverList(app: App, container: HTMLElement, initialData: DriversR
     date: row.created_at,
     size: row.size,
     kernel: row.target_kernel,
-    status: row.status === "UNKNOWN" ? "UNKNOWN" : row.status,
+    status: row.status,
     keep: row.keep,
   });
 
@@ -367,9 +378,11 @@ function mountDriverList(app: App, container: HTMLElement, initialData: DriversR
   const renderTable = (): void => {
     plans.controls.clear();
     clear(tableArea);
-    const rows = [...data.rows].sort((a, b) =>
-      compareRows(sortable(a) as never, sortable(b) as never, sortCol, sortDir),
-    );
+    const rows = data.rows
+      .map((row) => ({ row, key: sortable(row) }))
+      .sort((a, b) => compareRows(a.key, b.key, sortCol, sortDir))
+      .map((entry) => entry.row);
+    const rowChecks = new Map<string, HTMLInputElement>();
     const table = el("table", { class: "drivers" });
     const head = el("tr", {});
     const columns: { key: SortColumn; label: string }[] = [
@@ -444,6 +457,7 @@ function mountDriverList(app: App, container: HTMLElement, initialData: DriversR
         if (check.checked) selected.add(row.id);
         else selected.delete(row.id);
       });
+      if (row.delete_blocked === null) rowChecks.set(row.id, check);
       checkCell.append(check);
       tr.append(checkCell);
 
@@ -610,14 +624,15 @@ function mountDriverList(app: App, container: HTMLElement, initialData: DriversR
     selectAll.setAttribute("aria-label", expandText("drivers.select_all", {}, lang));
     selectAll.addEventListener("change", () => {
       if (plans.active || plans.writing) return;
-      if (selectAll.checked) {
-        for (const r of deletable) selected.add(r.id);
-      } else {
-        for (const r of deletable) selected.delete(r.id);
+      const nextChecked = deletable.length > 0 && selectAll.checked;
+      for (const r of deletable) {
+        if (nextChecked) selected.add(r.id);
+        else selected.delete(r.id);
+        const box = rowChecks.get(r.id);
+        if (box) box.checked = nextChecked;
       }
-      renderTable();
-      // Restore focus after replacing the checkbox during redraw.
-      document.getElementById("select-all")?.focus();
+      selectAll.checked = nextChecked;
+      selectAll.indeterminate = false;
     });
     const selectAllLabel = el("label", { for: "select-all", text: expandText("drivers.select_all", {}, lang) });
     const selectAllBox = el("div", { class: "select-all" });

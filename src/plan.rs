@@ -9,10 +9,11 @@ use crate::codes::*;
 use crate::drivers;
 use crate::facts::{self, Reading};
 use crate::host::Host;
+use crate::nvreg::NvregParams;
 use crate::settings::Settings;
 use crate::startup::Startup;
 use crate::store::Paths;
-use crate::task_state::{OriginalChoice, Plan, PlanGpu, PlanSource, RowKind};
+use crate::task_state::{OriginalChoice, Plan, PlanGpu, PlanSource};
 use crate::upload::{self, UploadState};
 
 /// Everything the request handlers share.
@@ -86,12 +87,14 @@ pub enum SourceRequest {
         version: String,
         gpus: Vec<String>,
         gpu_unlock: bool,
+        nvreg: NvregParams,
     },
     Upload {
         group_id: String,
         version: Option<String>,
         gpus: Vec<String>,
         gpu_unlock: bool,
+        nvreg: NvregParams,
     },
     Local {
         row_id: String,
@@ -99,35 +102,29 @@ pub enum SourceRequest {
 }
 
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OfficialRequest {
-    #[allow(dead_code)]
-    kind: String,
-    version: String,
-    gpus: Vec<String>,
-    #[serde(default)]
-    gpu_unlock: bool,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UploadRequest {
-    #[allow(dead_code)]
-    kind: String,
-    group_id: String,
-    #[serde(default)]
-    version: Option<String>,
-    gpus: Vec<String>,
-    #[serde(default)]
-    gpu_unlock: bool,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LocalRequest {
-    #[allow(dead_code)]
-    kind: String,
-    row_id: String,
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum RawSourceRequest {
+    Official {
+        version: String,
+        gpus: Vec<String>,
+        #[serde(default)]
+        gpu_unlock: bool,
+        #[serde(default)]
+        nvreg: NvregParams,
+    },
+    Upload {
+        group_id: String,
+        #[serde(default)]
+        version: Option<String>,
+        gpus: Vec<String>,
+        #[serde(default)]
+        gpu_unlock: bool,
+        #[serde(default)]
+        nvreg: NvregParams,
+    },
+    Local {
+        row_id: String,
+    },
 }
 
 impl<'de> serde::Deserialize<'de> for SourceRequest {
@@ -136,59 +133,52 @@ impl<'de> serde::Deserialize<'de> for SourceRequest {
         D: serde::Deserializer<'de>,
     {
         use serde::de::Error as _;
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let obj = value
-            .as_object()
-            .ok_or_else(|| D::Error::custom("source must be an object"))?;
-        let kind = obj
-            .get("kind")
-            .and_then(|k| k.as_str())
-            .ok_or_else(|| D::Error::custom("source.kind is required"))?;
-        let allowed: &[&str] = match kind {
-            "official" => &["kind", "version", "gpus", "gpu_unlock"],
-            "upload" => &["kind", "group_id", "version", "gpus", "gpu_unlock"],
-            "local" => &["kind", "row_id"],
-            _ => return Err(D::Error::custom("unknown source.kind")),
-        };
-        for key in obj.keys() {
-            if !allowed.contains(&key.as_str()) {
-                return Err(D::Error::custom(format!("unknown field {key}")));
-            }
-        }
-        match kind {
-            "official" => {
-                let req: OfficialRequest =
-                    serde_json::from_value(value).map_err(D::Error::custom)?;
-                if !gpus_request_ok(&req.gpus) {
+        match RawSourceRequest::deserialize(deserializer)? {
+            RawSourceRequest::Official {
+                version,
+                gpus,
+                gpu_unlock,
+                nvreg,
+            } => {
+                if !gpus_request_ok(&gpus) {
                     return Err(D::Error::custom(
                         "source.gpus is not a list of PCI addresses",
                     ));
+                }
+                if let Err(reason) = nvreg.validate() {
+                    return Err(D::Error::custom(reason));
                 }
                 Ok(SourceRequest::Official {
-                    version: req.version,
-                    gpus: req.gpus,
-                    gpu_unlock: req.gpu_unlock,
+                    version,
+                    gpus,
+                    gpu_unlock,
+                    nvreg,
                 })
             }
-            "upload" => {
-                let req: UploadRequest = serde_json::from_value(value).map_err(D::Error::custom)?;
-                if !gpus_request_ok(&req.gpus) {
+            RawSourceRequest::Upload {
+                group_id,
+                version,
+                gpus,
+                gpu_unlock,
+                nvreg,
+            } => {
+                if !gpus_request_ok(&gpus) {
                     return Err(D::Error::custom(
                         "source.gpus is not a list of PCI addresses",
                     ));
                 }
+                if let Err(reason) = nvreg.validate() {
+                    return Err(D::Error::custom(reason));
+                }
                 Ok(SourceRequest::Upload {
-                    group_id: req.group_id,
-                    version: req.version,
-                    gpus: req.gpus,
-                    gpu_unlock: req.gpu_unlock,
+                    group_id,
+                    version,
+                    gpus,
+                    gpu_unlock,
+                    nvreg,
                 })
             }
-            "local" => {
-                let req: LocalRequest = serde_json::from_value(value).map_err(D::Error::custom)?;
-                Ok(SourceRequest::Local { row_id: req.row_id })
-            }
-            _ => unreachable!(),
+            RawSourceRequest::Local { row_id } => Ok(SourceRequest::Local { row_id }),
         }
     }
 }
@@ -248,6 +238,7 @@ pub enum SourceInvalid {
     },
     LocalRowMissing,
     GpuUnlockUnsupported,
+    NvregProprietaryOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,6 +380,7 @@ pub struct Snapshot {
     pub gpus: Vec<PlanGpu>,
     pub kernel_module_type: Option<KernelModuleType>,
     pub gpu_unlock_targets: Vec<String>,
+    pub nvreg: NvregParams,
     pub upload_group: Option<String>,
     pub local_row: Option<String>,
 }
@@ -619,6 +611,40 @@ fn unlock_warnings(
     for series in experimental {
         let params = json!({"series": series.label()});
         warnings.push(warn("confirm.gpu_unlock_experimental", params));
+    }
+    warnings
+}
+
+fn resolve_nvreg(req: &SourceRequest, snapshot: &Snapshot) -> Result<NvregParams, SourceInvalid> {
+    let params = match req {
+        SourceRequest::Official { nvreg, .. } | SourceRequest::Upload { nvreg, .. } => nvreg,
+        SourceRequest::Local { .. } => return Ok(snapshot.nvreg.clone()),
+    };
+    if params.validate().is_err() {
+        return Err(SourceInvalid::RequestInvalid);
+    }
+    if params.enable_gpu_firmware.is_some()
+        && snapshot.kernel_module_type != Some(KernelModuleType::Proprietary)
+    {
+        return Err(SourceInvalid::NvregProprietaryOnly);
+    }
+    Ok(params.clone())
+}
+
+fn nvreg_warnings(snapshot: &Snapshot) -> Vec<crate::task_state::ReasonValue> {
+    if snapshot.nvreg.is_empty() {
+        return Vec::new();
+    }
+    let warn = |key: &str, params| crate::task_state::ReasonValue::new(key, params);
+    let mut warnings = vec![warn(
+        "confirm.nvreg",
+        json!({"params": snapshot.nvreg.summary()}),
+    )];
+    if snapshot.nvreg.enable_resizable_bar == Some(1) {
+        warnings.push(warn("confirm.nvreg_rebar_bios", json!({})));
+    }
+    if snapshot.nvreg.dynamic_power_management.is_some() {
+        warnings.push(warn("confirm.nvreg_dpm_pr3", json!({})));
     }
     warnings
 }
@@ -872,8 +898,7 @@ fn prepare_local_source(
     if !crate::store::row_id_ok(row_id) {
         return Err(SourceInvalid::RequestInvalid);
     }
-    let rows = drivers::list(h, p);
-    let Some(row) = rows.into_iter().find(|r| r.id == row_id) else {
+    let Some(row) = drivers::read_row(h, p, row_id) else {
         return Err(SourceInvalid::LocalRowMissing);
     };
     if let Some(record) = row.record_ok() {
@@ -885,6 +910,7 @@ fn prepare_local_source(
         };
         snapshot.version = record.version.clone();
         snapshot.gpu_unlock_targets = record.gpu_unlock_targets.clone();
+        snapshot.nvreg = record.nvreg.clone();
     }
     Ok(row)
 }
@@ -947,11 +973,7 @@ fn check_local_source(
                             target: None,
                             target_kernel: Some(record.target_kernel.clone()),
                             current_kernel: Some(current),
-                            row_kind: Some(match record.kind {
-                                RowKind::Official => "official".into(),
-                                RowKind::Upload => "upload".into(),
-                                RowKind::Original => "original".into(),
-                            }),
+                            row_kind: Some(record.kind.as_str().into()),
                         });
                     }
                 }
@@ -1015,6 +1037,7 @@ pub fn precheck(
         gpus: Vec::new(),
         kernel_module_type: None,
         gpu_unlock_targets: Vec::new(),
+        nvreg: NvregParams::default(),
         upload_group: None,
         local_row: None,
     };
@@ -1052,6 +1075,7 @@ pub fn precheck(
         }
     }
     snapshot.gpu_unlock_targets = unlock_targets(req, &snapshot)?;
+    snapshot.nvreg = resolve_nvreg(req, &snapshot)?;
 
     precheck_host(
         ctx,
@@ -1261,6 +1285,7 @@ fn confirmation_dialog(
         ));
     }
     warnings.extend(unlock);
+    warnings.extend(nvreg_warnings(snapshot));
     if !original_saved {
         if !save_available {
             warnings.push(crate::task_state::ReasonValue::new(
@@ -1310,14 +1335,7 @@ fn confirmation_source(source: &PlanSource) -> serde_json::Value {
         } => {
             let mut obj = serde_json::Map::new();
             obj.insert("kind".into(), json!("local"));
-            obj.insert(
-                "row_kind".into(),
-                json!(match row_kind {
-                    RowKind::Official => "official",
-                    RowKind::Upload => "upload",
-                    RowKind::Original => "original",
-                }),
-            );
+            obj.insert("row_kind".into(), json!(row_kind.as_str()));
             if let Some(f) = fingerprint {
                 obj.insert("fingerprint".into(), json!(f));
             }
@@ -1431,25 +1449,22 @@ fn check_source_fingerprint(ctx: &Ctx, snapshot: &Snapshot, changed: &mut Vec<&'
                 }
             }
         }
-        PlanSource::Local { row_id, sha256, .. } => {
-            let rows = drivers::list(h, p);
-            match rows.into_iter().find(|r| &r.id == row_id) {
-                Some(row) => {
-                    match (
-                        row.record_ok(),
-                        crate::store::hash_file(h, &p.row_dir(row_id).join("nvidia.raw")),
-                    ) {
-                        (Some(record), Ok(copied)) if copied.sha256 == *sha256 => {
-                            if record.version != snapshot.version {
-                                changed.push("version");
-                            }
+        PlanSource::Local { row_id, sha256, .. } => match drivers::read_row(h, p, row_id) {
+            Some(row) => {
+                match (
+                    row.record_ok(),
+                    crate::store::hash_file(h, &p.row_dir(row_id).join("nvidia.raw")),
+                ) {
+                    (Some(record), Ok(copied)) if copied.sha256 == *sha256 => {
+                        if record.version != snapshot.version {
+                            changed.push("version");
                         }
-                        _ => changed.push("source"),
                     }
+                    _ => changed.push("source"),
                 }
-                None => changed.push("source"),
             }
-        }
+            None => changed.push("source"),
+        },
     }
 }
 
@@ -1578,6 +1593,7 @@ fn prepare_task(ctx: &Ctx, snapshot: &Snapshot, button: Button) -> Result<String
         gpus: snapshot.gpus.clone(),
         kernel_module_type: snapshot.kernel_module_type,
         gpu_unlock_targets: snapshot.gpu_unlock_targets.clone(),
+        nvreg: snapshot.nvreg.clone(),
     };
     let state = crate::task_state::new_state(
         &task_id,

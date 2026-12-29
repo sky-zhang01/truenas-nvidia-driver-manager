@@ -61,7 +61,9 @@ fn payload(mut installer: impl Read) -> io::Result<impl Read> {
         let line = head[start..].iter().position(|b| *b == b'\n');
         start += line.ok_or_else(|| invalid("the installer header ends early".into()))? + 1;
     }
-    Ok(io::Cursor::new(head.split_off(start)).chain(installer))
+    let mut cursor = io::Cursor::new(head);
+    cursor.set_position(start as u64);
+    Ok(cursor.chain(installer))
 }
 
 /// The most bytes taken from the tar member at `path`, `None` for a member that is not taken. The
@@ -82,8 +84,9 @@ fn limit(path: &str) -> Option<u64> {
 /// (22 KB and 19 MB) are returned. Decoding stops once all four were read; a later copy of a
 /// member already read is passed over, as the pinned outputs check what the first one gave.
 fn scan(payload: impl Read, output: &mut Output) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let decoder = ruzstd::decoding::StreamingDecoder::new(io::BufReader::new(payload))
-        .map_err(|e| invalid(format!("the installer payload is not zstd: {e}")))?;
+    let decoder =
+        ruzstd::decoding::StreamingDecoder::new(io::BufReader::with_capacity(64 * 1024, payload))
+            .map_err(|e| invalid(format!("the installer payload is not zstd: {e}")))?;
     let mut archive = tar::Archive::new(decoder);
     let mut taken = BTreeSet::new();
     let (mut license, mut object) = (Vec::new(), Vec::new());
@@ -93,15 +96,22 @@ fn scan(payload: impl Read, output: &mut Output) -> io::Result<(Vec<u8>, Vec<u8>
         let Some(most) = limit(&path).filter(|_| !taken.contains(&path)) else {
             continue;
         };
-        if !entry.header().entry_type().is_file() || entry.size() > most {
+        let size = entry.size();
+        if !entry.header().entry_type().is_file() || size > most {
             return Err(invalid(format!(
                 "{path} is not a regular file of at most {most} bytes"
             )));
         }
         match path.strip_prefix("firmware/") {
             Some(name) => output(name, &mut entry)?,
-            None if path == LICENSE => drop(entry.read_to_end(&mut license)?),
-            None => drop(entry.read_to_end(&mut object)?),
+            None if path == LICENSE => {
+                license.reserve_exact(size as usize);
+                entry.read_to_end(&mut license)?;
+            }
+            None => {
+                object.reserve_exact(size as usize);
+                entry.read_to_end(&mut object)?;
+            }
         }
         taken.insert(path);
         if taken.len() == 4 {

@@ -1,4 +1,4 @@
-import { ApiError, type HomeGpuDevice, type HomeResponse, type HomeTaskRecord, type Reading } from "../api.js";
+import { ApiError, type HomeResponse, type HomeTaskRecord } from "../api.js";
 import {
   el,
   expand,
@@ -12,15 +12,10 @@ import {
   type Params,
 } from "../dom.js";
 import type { App } from "../main.js";
-import { stateReadErrorReasonKey, QUERY_OBJECT_RUNNING_TASK } from "../rules.js";
+import { gpuLine, readingText, stateReadErrorReasonKey, QUERY_OBJECT_RUNNING_TASK } from "../rules.js";
 import { interruptCopyKey, interruptUnlockNote } from "../task-steps.js";
 import { unlockReadingNode } from "../gpu-unlock.js";
-
-function readingText<T>(r: Reading<T> | null | undefined): string {
-  if (!r) return "UNKNOWN";
-  if ("value" in r) return String(r.value);
-  return "UNKNOWN";
-}
+import { nvregReadingNode } from "../nvreg.js";
 
 function row(label: string, value: string): HTMLElement {
   const dl = el("div", { class: "reading" });
@@ -65,18 +60,7 @@ function taskTimeParams(task: HomeTaskRecord): Params {
   };
 }
 
-function gpuLine(device: HomeGpuDevice, lang: App["lang"]): string {
-  const name = device.name
-    ? device.name
-    : expandText("home.gpus.unlisted", { device: device.device }, lang);
-  const meta = expandText(
-    "home.gpus.meta",
-    { address: device.address, device: device.device },
-    lang,
-  );
-  const pass = device.passthrough ? ` · ${expandText("home.gpus.passthrough", {}, lang)}` : "";
-  return `${name} · ${meta}${pass}`;
-}
+
 
 export function renderHome(app: App, container: HTMLElement): void {
   const lang = app.lang;
@@ -199,6 +183,8 @@ export function renderHome(app: App, container: HTMLElement): void {
     list.append(gpuRow);
     const unlockRow = unlockReadingNode(home, lang);
     if (unlockRow) list.append(unlockRow);
+    const nvregRow = nvregReadingNode(home, lang);
+    if (nvregRow) list.append(nvregRow);
 
     let linkText = "UNKNOWN";
     if (home.link && home.link.exists) {

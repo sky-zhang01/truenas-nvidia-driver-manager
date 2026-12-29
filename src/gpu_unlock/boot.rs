@@ -57,7 +57,7 @@ pub fn symbols(object: &[u8]) -> io::Result<Symbols<'_>> {
     let mut symbols = Symbols::new();
     for symbol in elf.symbols() {
         let Ok(name) = symbol.name() else { continue };
-        if !name.contains("_BINDATA_LABEL_") || !name.ends_with("_data") {
+        if !name.ends_with("_data") || !name.contains("_BINDATA_LABEL_") {
             continue;
         }
         let start = usize::try_from(symbol.address()).ok();
@@ -84,12 +84,16 @@ fn crc32(bytes: &[u8]) -> u32 {
 }
 
 /// Raw DEFLATE followed by the CRC-32 and the length of the `size` bytes it inflates to.
-fn inflate(raw: &[u8], size: usize) -> Result<Vec<u8>, &'static str> {
-    use miniz_oxide::inflate::stream::{inflate, InflateState};
+fn inflate_with(
+    state: &mut miniz_oxide::inflate::stream::InflateState,
+    raw: &[u8],
+    size: usize,
+) -> Result<Vec<u8>, &'static str> {
+    use miniz_oxide::inflate::stream::inflate;
     use miniz_oxide::{DataFormat, MZFlush, MZStatus};
-    let mut state = InflateState::new_boxed(DataFormat::Raw);
+    state.reset(DataFormat::Raw);
     let mut out = vec![0; size + 1];
-    let result = inflate(&mut state, raw, &mut out, MZFlush::Finish);
+    let result = inflate(state, raw, &mut out, MZFlush::Finish);
     let trailer = &raw[result.bytes_consumed..];
     if result.status != Ok(MZStatus::StreamEnd) || result.bytes_written != size {
         return Err("the compressed stream is cut short or inflates to another size");
@@ -104,10 +108,22 @@ fn inflate(raw: &[u8], size: usize) -> Result<Vec<u8>, &'static str> {
     Ok(out)
 }
 
+#[cfg(test)]
+fn inflate(raw: &[u8], size: usize) -> Result<Vec<u8>, &'static str> {
+    let mut state =
+        miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Raw);
+    inflate_with(&mut state, raw, size)
+}
+
 /// One array: inflated when it is compressed, and of its pinned size. The three small Booter
 /// fields are plain words: the signature patch location, the signature metadata (fuse version,
 /// engine id, ucode id) and the signature count.
-fn array(symbols: &Symbols, archive: &str, label: &str) -> io::Result<Vec<u8>> {
+fn array(
+    state: &mut miniz_oxide::inflate::stream::InflateState,
+    symbols: &Symbols,
+    archive: &str,
+    label: &str,
+) -> io::Result<Vec<u8>> {
     let key = format!("{archive}_BINDATA_LABEL_{label}_data");
     let raw = symbols
         .get(key.as_str())
@@ -120,7 +136,7 @@ fn array(symbols: &Symbols, archive: &str, label: &str) -> io::Result<Vec<u8>> {
         (None, _) => return Err(invalid(format!("{key} is not pinned"))),
     };
     let bytes = match compressed {
-        true => inflate(raw, size).map_err(|e| invalid(format!("{key}: {e}")))?,
+        true => inflate_with(state, raw, size).map_err(|e| invalid(format!("{key}: {e}")))?,
         false => raw.to_vec(),
     };
     if bytes.len() != size {
@@ -145,35 +161,53 @@ fn words(bytes: &[u8]) -> Vec<u32> {
 /// size, the application count, application code offset and size, application data offset and
 /// size. The fields are copied as they are, not judged here: the pinned output hashes check the
 /// whole bundle.
-fn bundle(symbols: &Symbols, chip: &str) -> io::Result<Vec<u8>> {
+fn bundle(
+    state: &mut miniz_oxide::inflate::stream::InflateState,
+    symbols: &Symbols,
+    chip: &str,
+) -> io::Result<Vec<u8>> {
     let archive = format!("{BOOTER}{chip}");
-    let get = |label: &str| array(symbols, &archive, label);
-    let (image, sigs, load) = (
-        get("IMAGE_PROD")?,
-        get("SIG_PROD")?,
-        words(&get("HEADER_PROD")?),
+    let image = array(state, symbols, &archive, "IMAGE_PROD")?;
+    let sigs = array(state, symbols, &archive, "SIG_PROD")?;
+    let load = words(&array(state, symbols, &archive, "HEADER_PROD")?);
+    let patch_loc = words(&array(state, symbols, &archive, "PATCH_LOC")?)[0];
+    let meta = words(&array(state, symbols, &archive, "PATCH_META")?);
+    let (num_sigs, engine_id, ucode_id) = (
+        words(&array(state, symbols, &archive, "NUM_SIGS")?)[0],
+        meta[1],
+        meta[2],
     );
-    let (patch_loc, meta) = (words(&get("PATCH_LOC")?)[0], words(&get("PATCH_META")?));
-    let (num_sigs, engine_id, ucode_id) = (words(&get("NUM_SIGS")?)[0], meta[1], meta[2]);
     let (sig_bytes, image_size) = (sigs.len() as u32, image.len() as u32);
     let tail = [
         patch_loc, ucode_id, engine_id, num_sigs, sig_bytes, image_size, sig_bytes,
     ];
-    let header = BUNDLE_MAGIC.into_iter().chain(load).chain(tail);
-    let header = header.flat_map(u32::to_le_bytes);
-    Ok(header.chain(image).chain(sigs).collect())
+    let header_words = BUNDLE_MAGIC.len() + load.len() + tail.len();
+    let mut out = Vec::with_capacity(header_words * 4 + image.len() + sigs.len());
+    for word in BUNDLE_MAGIC.into_iter().chain(load).chain(tail) {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    out.extend_from_slice(&image);
+    out.extend_from_slice(&sigs);
+    Ok(out)
 }
 
 /// The 14 files of [`super::OUTPUTS`] that come from the RM object. The descriptors and images
 /// are NVIDIA's arrays as they are; the pinned output hashes check the whole set.
 pub fn assets(symbols: &Symbols) -> io::Result<Vec<(&'static str, Vec<u8>)>> {
-    let boot = |chip: &str, label: &str| array(symbols, &format!("{BOOT}{chip}"), label);
-    let loader = array(symbols, LOADER, "UCODE_IMAGE")?;
+    let mut state =
+        miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Raw);
+    let loader = array(&mut state, symbols, LOADER, "UCODE_IMAGE")?;
+    let booter_ad102 = bundle(&mut state, symbols, "AD102")?;
+    let booter_ga100 = bundle(&mut state, symbols, "GA100")?;
+    let booter_ga102 = bundle(&mut state, symbols, "GA102")?;
+    let booter_tu102 = bundle(&mut state, symbols, "TU102")?;
+    let mut boot =
+        |chip: &str, label: &str| array(&mut state, symbols, &format!("{BOOT}{chip}"), label);
     Ok(vec![
-        ("booter_load_ad102.bin", bundle(symbols, "AD102")?),
-        ("booter_load_ga100.bin", bundle(symbols, "GA100")?),
-        ("booter_load_ga102.bin", bundle(symbols, "GA102")?),
-        ("booter_load_tu102.bin", bundle(symbols, "TU102")?),
+        ("booter_load_ad102.bin", booter_ad102),
+        ("booter_load_ga100.bin", booter_ga100),
+        ("booter_load_ga102.bin", booter_ga102),
+        ("booter_load_tu102.bin", booter_tu102),
         ("falcon_loader.bin", loader.clone()),
         ("gsp_boot_ad102.bin", boot("AD102", "UCODE_IMAGE_PROD")?),
         ("gsp_boot_desc_ad102.bin", boot("AD102", "UCODE_DESC_PROD")?),
@@ -335,11 +369,13 @@ mod tests {
     }
 
     fn tu102_bundle(map: &BTreeMap<String, Vec<u8>>) -> io::Result<Vec<u8>> {
+        let mut state =
+            miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Raw);
         let symbols = map
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_slice()))
             .collect();
-        bundle(&symbols, "TU102")
+        bundle(&mut state, &symbols, "TU102")
     }
 
     #[test]

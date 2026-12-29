@@ -1157,9 +1157,10 @@ async fn static_requests_do_not_copy_the_file_table() {
     let table_bytes = 64 * 1024 * 1024;
     let host = default_host();
     let mut files = StaticFiles::default();
-    files.files.insert(
-        "index.html".to_string(),
-        (vec![b'x'; table_bytes].into(), "text/html; charset=utf-8"),
+    files.insert(
+        "index.html",
+        vec![b'x'; table_bytes].into(),
+        "text/html; charset=utf-8",
     );
     let app = app_with(Arc::new(host.clone()) as Arc<dyn Host>, host, files);
     let make_request = || {

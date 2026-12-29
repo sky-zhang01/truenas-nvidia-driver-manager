@@ -10,6 +10,8 @@
 # The runner sets NVM_GPU_UNLOCK=1 when the plan carries the tensor unlock; it
 # stages the vendored upstream files and the rule in /in/gpu-unlock and mounts the
 # verified firmware read-only at /gpu-unlock-firmware.
+# The runner sets NVM_NVREG_CONF=1 when the plan carries whitelisted NVreg_*
+# parameters and stages /in/nvm-nvreg.conf.
 #
 # Lines this script writes itself use only the three machine-readable forms
 # below; other lines are diagnostic logs or verbatim external-command output.
@@ -29,7 +31,6 @@ STAGE=/tmp/nvm-stage
 MARK=/tmp/nvm-mark
 PROBE_DIR=/tmp/nvm-probe
 OPTIONS_RAW=/tmp/nvm-options.raw
-OPTIONS_LIST=/tmp/nvm-options.list
 CAPTURE_LIST=/tmp/nvm-capture.list
 CAPTURE_RAW=/tmp/nvm-capture.raw
 INSTALLER_LOG=/var/log/nvidia-installer.log
@@ -65,6 +66,11 @@ community_inputs() {
             fe8f58732055dacc4af0c4bb2371022d6e116e9f9594d7d3bea71f5a8a29e2b1 \
         && fixed_file "${COMMUNITY_ARCHIVE}" 245240 \
             c05d60926d5fc604f06384e881db9348c067018a8ba639562e03329d7f55ca19
+}
+nvreg_install_conf() { # nvreg_install_conf <source> <dest>
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    mkdir -p "$(dirname "$2")" || return 1
+    install -m0644 "$1" "$2"
 }
 # The build container runs code from a user-supplied installer package, so its
 # output is external input: any unexpected failure becomes unexpected:<line>.
@@ -115,7 +121,9 @@ UNLOCK_SRC=/tmp/nvm-gpu-unlock
 if [ "${NVM_GPU_UNLOCK:-}" = 1 ]; then
     step unlock_module
     cp -a /in/gpu-unlock/kernel/gpu_unlock "${UNLOCK_SRC}" || fail gpu_unlock_module_build_failed
-    make -C "${UNLOCK_SRC}" "KDIR=${HOST_HEADERS}" "CC=${CC}" "HOSTCC=${HOSTCC}" \
+    unlock_jobs="$(nproc 2>/dev/null || echo 1)"
+    [[ "${unlock_jobs}" =~ ^[1-9][0-9]*$ ]] || unlock_jobs=1
+    make -C "${UNLOCK_SRC}" -j"${unlock_jobs}" "KDIR=${HOST_HEADERS}" "CC=${CC}" "HOSTCC=${HOSTCC}" \
         || fail gpu_unlock_module_build_failed
     strip --strip-debug "${UNLOCK_SRC}/gpu_unlock.ko" || fail gpu_unlock_module_build_failed
 fi
@@ -128,7 +136,7 @@ sh "${DRIVER_RUN}" --extract-only --target "${PROBE_DIR}" || fail extract_failed
 [ -s "${OPTIONS_RAW}" ] || fail options_unreadable
 
 # Match complete option names, excluding any value suffix after =.
-: > "${OPTIONS_LIST}"
+declare -A SUPPORTED_OPTIONS=()
 while IFS= read -r line; do
     case "${line}" in
         "  -"*) ;;
@@ -141,7 +149,7 @@ while IFS= read -r line; do
             --*) ;;
             *) continue ;;
         esac
-        printf '%s\n' "${name%%=*}" >> "${OPTIONS_LIST}"
+        SUPPORTED_OPTIONS["${name%%=*}"]=1
     done
 done < "${OPTIONS_RAW}"
 
@@ -152,7 +160,6 @@ if [ "${NVM_COMMUNITY_PATCH+x}" != x ]; then
     rm -rf "${PROBE_DIR}"
 else
     step community_patch
-    community_inputs || fail community_patch_failed:archive
 
     # Extract only the fixed series and its named members. No other
     # Debian files or maintainer scripts are extracted or run.
@@ -188,7 +195,7 @@ else
 
 fi
 
-supports() { grep -qxF -- "$1" "${OPTIONS_LIST}"; }
+supports() { [ -n "${SUPPORTED_OPTIONS[$1]+x}" ]; }
 
 # These flags are available in every supported installer branch.
 install_args=(--silent "--kernel-name=${KERNEL}" "--kernel-source-path=${HOST_HEADERS}")
@@ -308,6 +315,15 @@ if [ "${NVM_GPU_UNLOCK:-}" = 1 ]; then
     install -m0644 /in/gpu-unlock/licenses/* "${licenses}/gpu-unlock/" || fail "${bad}"
 fi
 
+# Whitelisted NVreg_* module parameters staged by the runner in /in/nvm-nvreg.conf.
+# Written after MARK so capture packages it into usr/lib/modprobe.d/nvm-nvreg.conf
+# (host modprobe reads it via /lib -> /usr/lib without touching /etc/modprobe.d/nvidia.conf).
+if [ "${NVM_NVREG_CONF:-}" = 1 ]; then
+    step nvreg_install
+    nvreg_install_conf /in/nvm-nvreg.conf /usr/lib/modprobe.d/nvm-nvreg.conf \
+        || fail nvreg_install_failed
+fi
+
 step depmod
 depmod -a "${KERNEL}" || fail depmod_failed
 
@@ -317,14 +333,8 @@ mkdir -p "${STAGE}"
 # The list is written to a file first: inside a process substitution a find that
 # emits some entries and then fails would lose its status, and a partial list
 # must never be packaged. A find failure trips the ERR trap (`unexpected:<line>`) before any artifact is produced.
-find /usr -xdev \( -type f -o -type l \) -cnewer "${MARK}" -print0 > "${CAPTURE_RAW}"
-while IFS= read -r -d '' path; do
-    case "${path}" in
-        /usr/src/*) continue ;;
-    esac
-    printf '%s\0' "${path#/}"
-done < "${CAPTURE_RAW}" \
-    | LC_ALL=C sort -z > "${CAPTURE_LIST}"
+find /usr -xdev -path /usr/src -prune -o \( -type f -o -type l \) -cnewer "${MARK}" -printf 'usr/%P\0' > "${CAPTURE_RAW}"
+LC_ALL=C sort -z "${CAPTURE_RAW}" > "${CAPTURE_LIST}"
 [ -s "${CAPTURE_LIST}" ] || fail capture_empty
 tar -C / --null --no-recursion -T "${CAPTURE_LIST}" -cpf - \
     | tar -C "${STAGE}" -xpf - || fail stage_copy_failed
@@ -338,7 +348,7 @@ for pkg in \
     rm -rf "/tmp/nvm-deb/${pkg}" || fail "deb_extract_failed:${pkg}"
     mkdir -p "/tmp/nvm-deb/${pkg}" || fail "deb_extract_failed:${pkg}"
     dpkg-deb -x "${TOOLKIT_DIR}/${pkg}.deb" "/tmp/nvm-deb/${pkg}" || fail "deb_extract_failed:${pkg}"
-    # Official 1.20.1 sets ./ to 0644; restore only its owner's search bit.
+    # Official 1.20.1+ sets ./ to 0644; restore only its owner's search bit.
     [ -d "/tmp/nvm-deb/${pkg}" ] && [ ! -L "/tmp/nvm-deb/${pkg}" ] \
         || fail "deb_extract_failed:${pkg}"
     chmod u+x "/tmp/nvm-deb/${pkg}" || fail "deb_extract_failed:${pkg}"
@@ -367,7 +377,7 @@ mkdir -p "${STAGE}/usr/lib/extension-release.d" \
     || fail release_write_failed
 
 step package
-mksquashfs "${STAGE}" /out/nvidia.raw -comp xz -all-root -noappend -no-progress \
+mksquashfs "${STAGE}" /out/nvidia.raw -comp zstd -all-root -noappend -no-progress \
     || fail mksquashfs_failed
 
 step result

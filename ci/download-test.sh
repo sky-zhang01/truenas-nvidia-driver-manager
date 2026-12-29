@@ -17,14 +17,37 @@ export NVM_DOCKER="${work}/bin/docker"
 printf 'package bytes\n' > "${work}/package"
 cat > "${work}/scanner" <<'SCANNER'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "${DOWNLOAD_TEST_ROOT}/scan.log"
 printf '%s\n' "$0" >> "${DOWNLOAD_TEST_ROOT}/scanner-path.log"
-exit "${DOWNLOAD_SCAN_EXIT:-0}"
+case "$*" in
+    *--lockfile=dpkg-status:*)
+        status_path=""
+        for arg in "$@"; do
+            case "${arg}" in
+                --lockfile=dpkg-status:*) status_path="${arg#--lockfile=dpkg-status:}" ;;
+            esac
+        done
+        normalized="${*/${status_path}/<dpkg-status>}"
+        printf '%s\n' "${normalized}" >> "${DOWNLOAD_TEST_ROOT}/scan.log"
+        cp "${status_path}" "${DOWNLOAD_TEST_ROOT}/last-dpkg-status"
+        cp "$(dirname "${status_path}")/../../../etc/os-release" "${DOWNLOAD_TEST_ROOT}/last-os-release"
+        if [ -f "${DOWNLOAD_TEST_ROOT}/deb-scan.json" ]; then
+            cat "${DOWNLOAD_TEST_ROOT}/deb-scan.json"
+        fi
+        exit "${DOWNLOAD_DEB_SCAN_EXIT:-0}"
+        ;;
+    *)
+        printf '%s\n' "$*" >> "${DOWNLOAD_TEST_ROOT}/scan.log"
+        exit "${DOWNLOAD_SCAN_EXIT:-0}"
+        ;;
+esac
 SCANNER
 package_sha="$(sha256sum "${work}/package" | cut -d' ' -f1)"
 package_size="$(wc -c < "${work}/package" | tr -d ' ')"
-printf '%s\t%s\tpackage.deb\tpackage\t1\thttps://snapshot.debian.org/archive/debian/test/package.deb\n' \
+printf '%s\t%s\tpackage.deb\tpackage\t1.0-1+b2\thttps://snapshot.debian.org/archive/debian/20261225T000000Z/pool/main/p/pkg-src/package.deb\n' \
     "${package_sha}" "${package_size}" > "${work}/repo/src/build_kit/packages.tsv"
+touch "${work}/repo/osv-scanner.toml" "${work}/repo/Cargo.lock"
+mkdir -p "${work}/repo/web"
+touch "${work}/repo/web/package-lock.json"
 
 cat > "${work}/bin/curl" <<'CURL'
 #!/usr/bin/env bash
@@ -102,7 +125,40 @@ chmod +x "${work}/bin/"*
 reset_case() {
     export DOWNLOAD_MODE="$1"
     : > "${work}/curl.log"
-    rm -f "${work}/install.log" "${work}/scan.log" "${work}/bin/osv-scanner" "${work}/scanner-path.log"
+    rm -f "${work}/install.log" "${work}/scan.log" "${work}/bin/osv-scanner" "${work}/scanner-path.log" \
+        "${work}/last-dpkg-status" "${work}/last-os-release"
+    cat > "${work}/deb-scan.json" <<'JSON'
+{
+  "results": [
+    {
+      "packages": [
+        {
+          "package": { "name": "pkg-src", "version": "1.0-1", "ecosystem": "Debian:13" },
+          "groups": [
+            { "ids": ["DEBIAN-CVE-2026-0001"] },
+            { "ids": ["DEBIAN-CVE-2026-0002"], "experimental_analysis": { "DEBIAN-CVE-2026-0002": { "unimportant": true } } }
+          ],
+          "vulnerabilities": [
+            {
+              "id": "DEBIAN-CVE-2026-0001",
+              "affected": [
+                { "package": { "ecosystem": "Debian:13", "name": "other-src" }, "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "9.9-1" }] }] },
+                { "package": { "ecosystem": "Debian:13", "name": "pkg-src" }, "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }] }] }
+              ]
+            },
+            {
+              "id": "DEBIAN-CVE-2026-0002",
+              "affected": [
+                { "package": { "ecosystem": "Debian:13", "name": "pkg-src" }, "ecosystem_specific": { "urgency": "unimportant" }, "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "1.0-2" }] }] }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+JSON
     printf '#!/usr/bin/env bash\nexit 91\n' > "${work}/bin/osv-scanner"
     chmod +x "${work}/bin/osv-scanner"
 }
@@ -145,6 +201,86 @@ check 'OSV downloads verify before installing and scanning' scan
 check 'OSV downloads both release files' calls_are 2
 check 'OSV removes its temporary binary after scanning' scanner_removed
 check 'OSV scans both lockfiles with the accepted-findings file' grep -Fxq 'scan source --config=osv-scanner.toml --lockfile=Cargo.lock --lockfile=web/package-lock.json' "${work}/scan.log"
+check 'OSV also scans the synthesized Debian 13 build-kit dpkg status' grep -Fxq 'scan source --config=osv-scanner.toml --format=json --all-packages --lockfile=dpkg-status:<dpkg-status>' "${work}/scan.log"
+check 'OSV declares Debian 13 for the synthesized rootfs' grep -Fxq 'VERSION_ID="13"' "${work}/last-os-release"
+check 'OSV maps binNMU binary rows to their Debian source package and version' grep -Fxq 'Source: pkg-src (1.0-1)' "${work}/last-dpkg-status"
+
+reset_case good
+cat > "${work}/deb-scan.json" <<'JSON'
+{
+  "results": [
+    {
+      "packages": [
+        {
+          "package": { "name": "pkg-src", "version": "1.0-1", "ecosystem": "Debian:13" },
+          "groups": [{ "ids": ["DSA-9999-1"] }],
+          "vulnerabilities": [
+            {
+              "id": "DSA-9999-1",
+              "affected": [
+                {
+                  "package": { "ecosystem": "Debian:13", "name": "pkg-src" },
+                  "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "1.0-2" }] }]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+JSON
+export DOWNLOAD_DEB_SCAN_EXIT=1
+if scan; then fail 'OSV rejects fixable Debian build-kit advisories'; else pass 'OSV rejects fixable Debian build-kit advisories'; fi
+unset DOWNLOAD_DEB_SCAN_EXIT
+check 'OSV reports the fixable Debian source package, advisory, and fixed version' grep -Fq 'pkg-src 1.0-1: DSA-9999-1 (fixed in 1.0-2)' "${work}/err"
+
+reset_case good
+printf '{"results":[]}\n' > "${work}/deb-scan.json"
+if scan; then fail 'OSV rejects a Debian scan whose extracted package count disagrees with packages.tsv'; else
+    pass 'OSV rejects a Debian scan whose extracted package count disagrees with packages.tsv'
+fi
+
+for bad_case in \
+    'wrong-ecosystem:{"results":[{"packages":[{"package":{"name":"pkg-src","version":"1.0-1","ecosystem":"Debian:12"},"groups":[],"vulnerabilities":[]}]}]}' \
+    'wrong-name:{"results":[{"packages":[{"package":{"name":"other-src","version":"1.0-1","ecosystem":"Debian:13"},"groups":[],"vulnerabilities":[]}]}]}' \
+    'wrong-version:{"results":[{"packages":[{"package":{"name":"pkg-src","version":"1.0-1+b2","ecosystem":"Debian:13"},"groups":[],"vulnerabilities":[]}]}]}' \
+    'missing-vuln-id:{"results":[{"packages":[{"package":{"name":"pkg-src","version":"1.0-1","ecosystem":"Debian:13"},"groups":[],"vulnerabilities":[{"affected":[]}]}]}]}' \
+    'missing-affected:{"results":[{"packages":[{"package":{"name":"pkg-src","version":"1.0-1","ecosystem":"Debian:13"},"groups":[],"vulnerabilities":[{"id":"DEBIAN-CVE-2026-0009"}]}]}]}' \
+    'unmatched-affected:{"results":[{"packages":[{"package":{"name":"pkg-src","version":"1.0-1","ecosystem":"Debian:13"},"groups":[],"vulnerabilities":[{"id":"DEBIAN-CVE-2026-0009","affected":[{"package":{"ecosystem":"Debian:13","name":"other-src"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]}]}]}]}'
+do
+    label="${bad_case%%:*}"
+    payload="${bad_case#*:}"
+    reset_case good
+    printf '%s\n' "${payload}" > "${work}/deb-scan.json"
+    if scan; then fail "OSV rejects ${label} in Debian report"; else
+        pass "OSV rejects ${label} in Debian report"
+    fi
+done
+
+reset_case good
+cp "${work}/repo/src/build_kit/packages.tsv" "${work}/packages.tsv.bak"
+printf '%s\t%s\tpkg2.deb\tpkg2\t2.0-1\thttps://snapshot.debian.org/archive/debian/20261225T000000Z/pool/main/p/pkg2-src/pkg2.deb\n' \
+    "${package_sha}" "${package_size}" >> "${work}/repo/src/build_kit/packages.tsv"
+cat > "${work}/deb-scan.json" <<'JSON'
+{"results":[{"packages":[
+  {"package":{"name":"pkg-src","version":"1.0-1","ecosystem":"Debian:13"},"groups":[],"vulnerabilities":[]},
+  {"package":{"name":"pkg-src","version":"1.0-1","ecosystem":"Debian:13"},"groups":[],"vulnerabilities":[]}
+]}]}
+JSON
+if scan; then fail 'OSV rejects a Debian report with matching total count but mismatched package multiset'; else
+    pass 'OSV rejects a Debian report with matching total count but mismatched package multiset'
+fi
+mv "${work}/packages.tsv.bak" "${work}/repo/src/build_kit/packages.tsv"
+
+reset_case good
+export DOWNLOAD_DEB_SCAN_EXIT=19
+if scan; then fail 'OSV propagates Debian scanner engine failures'; else
+    deb_status=$?
+    check 'OSV preserves the Debian scanner error status' test "${deb_status}" -eq 19
+fi
+unset DOWNLOAD_DEB_SCAN_EXIT
 reset_case good
 export DOWNLOAD_SCAN_EXIT=17
 if scan; then fail 'OSV propagates scanner failures'; else

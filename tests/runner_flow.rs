@@ -43,6 +43,7 @@ fn record(kind: RowKind, version: &str, bytes: &[u8]) -> Record {
         }),
         keep: (kind == RowKind::Original).then_some(false),
         gpu_unlock_targets: Vec::new(),
+        nvreg: Default::default(),
     }
 }
 
@@ -2347,4 +2348,88 @@ fn no_initial_modules_loads_the_default_targets_with_or_without_a_race() {
         );
         assert!(!probes.iter().any(|a| a == &["modprobe", "nvidia_uvm"]));
     }
+}
+
+fn run_with_middleware_rootfs_lock(smi_version: &str) -> (FakeHost, TaskState, Vec<Vec<String>>) {
+    use truenas_nvidia_driver_manager::host::{At, Cmd};
+
+    let host = scene(true);
+    host.mkdir(MIDDLEWARE_RUN_DIR);
+    // Ensure a task directory exists so both tests prove cleanup preserves it while locked.
+    host.mkdir(paths().task_dir(ID).to_str().unwrap());
+    host.put_text(
+        paths().task_dir(ID).join("sentinel").to_str().unwrap(),
+        "keep",
+    );
+    let gate = host.set_gate_output(
+        "nvidia-smi",
+        &["--query-gpu=driver_version", "--format=csv,noheader"],
+        FakeOutput::stdout(smi_version),
+    );
+    let runner = run_until_blocked(&host, &gate);
+    let mut held = host
+        .open_cooperative_lock(Path::new(ROOTFS_PROTECTION_LOCK_PATH))
+        .unwrap()
+        .expect("lock handle when /run/middleware exists");
+    assert!(held.try_acquire().unwrap());
+    let set_off = Cmd::new(At::Host, "zfs", Duration::from_secs(5)).args([
+        "set",
+        "readonly=off",
+        "tank/ROOT/default/usr",
+    ]);
+    let _ = host.run(&set_off);
+    assert_eq!(host.readonly(), "off");
+    let after_lock = host.argv_log().len();
+
+    gate.release();
+    assert_eq!(runner.join().unwrap(), std::process::ExitCode::SUCCESS);
+    held.release().unwrap();
+
+    let state = persisted(&host);
+    let tail = host.argv_log()[after_lock..].to_vec();
+    (host, state, tail)
+}
+
+#[test]
+fn restore_write_and_cleanup_respect_middleware_rootfs_lock() {
+    let (host, state, tail) = run_with_middleware_rootfs_lock("0.0");
+    assert_eq!(state.status, Status::Failed);
+    let err = state.error.as_ref().expect("restore error");
+    assert_eq!(err.code, "RESTORE_NOT_WRITTEN");
+    assert_eq!(
+        err.params["write_reason"]["key"],
+        WRITE_RW_MOUNT_NOT_CONFIRMED
+    );
+    assert!(
+        !tail
+            .iter()
+            .any(|cmd| cmd.len() >= 2 && cmd[0] == "zfs" && cmd[1] == "set"),
+        "runner invoked zfs set while middleware held rootfs-protection.lock: {tail:?}"
+    );
+    assert_eq!(host.readonly(), "off");
+    assert!(host.exists(paths().task_dir(ID).to_str().unwrap()));
+    let log = task_state::log_tail(&host, &paths(), ID, None).lines;
+    assert!(
+        log.iter().any(|l| l.key == "log.cleanup_failed"),
+        "expected cleanup_failed log when lock remained held: {log:?}"
+    );
+}
+
+#[test]
+fn succeeded_update_cleanup_respects_middleware_rootfs_lock() {
+    let (host, state, tail) = run_with_middleware_rootfs_lock("580.178.04");
+    assert_eq!(state.status, Status::Succeeded);
+    assert!(
+        !tail
+            .iter()
+            .any(|cmd| cmd.len() >= 2 && cmd[0] == "zfs" && cmd[1] == "set"),
+        "runner invoked zfs set while middleware held rootfs-protection.lock: {tail:?}"
+    );
+    assert_eq!(host.readonly(), "off");
+    assert!(host.exists(paths().task_dir(ID).to_str().unwrap()));
+    let log = task_state::log_tail(&host, &paths(), ID, None).lines;
+    assert!(
+        log.iter().any(|l| l.key == "log.cleanup_failed"),
+        "expected cleanup_failed log when lock remained held: {log:?}"
+    );
 }

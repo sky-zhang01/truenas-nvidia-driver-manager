@@ -105,7 +105,8 @@ fn source_invalid_response(e: plan::SourceInvalid) -> Response {
         | S::UploadVersionRequired
         | S::UploadVersionNotCandidate { .. }
         | S::ToolkitTooOld { .. }
-        | S::GpuUnlockUnsupported => StatusCode::UNPROCESSABLE_ENTITY,
+        | S::GpuUnlockUnsupported
+        | S::NvregProprietaryOnly => StatusCode::UNPROCESSABLE_ENTITY,
     };
     let (key, params) = source_invalid_details(e);
     ApiError::new(status, key).params(params).into_response()
@@ -184,6 +185,7 @@ fn source_invalid_details(e: plan::SourceInvalid) -> (&'static str, Value) {
         ),
         S::LocalRowMissing => ("plan.source_invalid.local_row_missing", json!({})),
         S::GpuUnlockUnsupported => ("plan.source_invalid.gpu_unlock_unsupported", json!({})),
+        S::NvregProprietaryOnly => ("plan.source_invalid.nvreg_proprietary_only", json!({})),
     }
 }
 

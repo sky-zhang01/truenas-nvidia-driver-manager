@@ -229,38 +229,13 @@ pub fn data_dir_path_ok(s: &str) -> bool {
 }
 
 fn image_id_ok(s: &str) -> bool {
-    match s.strip_prefix("sha256:") {
-        // The approved closed set is lowercase (`^sha256:[0-9a-f]{64}$`).
-        Some(hex) => {
-            hex.len() == 64
-                && hex
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }
-        None => false,
-    }
+    crate::build_kit::image_id_ok(s)
 }
 
 /// The command-failure reason of container inspection/data-directory readback with its
 /// placeholders.
 fn command_reason(out: &crate::host::Output) -> crate::task_state::ReasonValue {
-    match out.exit {
-        crate::host::Exit::TimedOut => crate::task_state::ReasonValue::new(
-            REASON_TIMED_OUT,
-            serde_json::json!({"seconds": HOST_QUERY_TIMEOUT.as_secs()}),
-        ),
-        crate::host::Exit::SpawnFailed => {
-            crate::task_state::ReasonValue::new(REASON_SPAWN_FAILED, serde_json::json!({}))
-        }
-        crate::host::Exit::Code(code) => crate::task_state::ReasonValue::new(
-            REASON_EXIT_STATUS,
-            serde_json::json!({"code": code}),
-        ),
-        crate::host::Exit::Signal(signal) => crate::task_state::ReasonValue::new(
-            REASON_SIGNAL,
-            serde_json::json!({"signal": signal}),
-        ),
-    }
+    out.exit.reason_value(HOST_QUERY_TIMEOUT)
 }
 
 /// Run namespace check–data-directory readback once.

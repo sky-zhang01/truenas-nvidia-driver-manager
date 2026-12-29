@@ -4,6 +4,26 @@
 
 Each version starts with one line on what it means for you. Under it, "Before you update" comes first (only when you have something to do), then "New", "Changed" and "Fixed". The last bullet, when there is one, is for developers.
 
+## 0.4.3
+
+You can now save per-GPU `nvidia-smi` policies that survive restarts and upgrades, and optionally set four whitelisted `NVreg_*` kernel module parameters when building a driver.
+
+New:
+
+- A new GPU policy page saves persistent headless per-GPU `nvidia-smi` controls in `/var/lib/nvm/manager/gpu-policy.json`: persistence mode, power limit, GPU clock locks (Volta and newer), and memory clock locks (Ampere and newer). Saved policies apply automatically when the app starts, after a verified driver update or original-driver restore, and on demand from the page or HTTP API, with live hardware limit checks and readback verification. Persistence mode and power limits left unmanaged by the policy still fall back to the pre-update snapshot.
+- Optional whitelisted `NVreg_*` kernel module parameters for official downloads and manual uploads: `NVreg_EnableResizableBar`, `NVreg_DynamicPowerManagement`, `NVreg_EnableStreamMemOPs`, and `NVreg_EnableGpuFirmware` (proprietary kernel-module builds only). Configured parameters are written into `nvidia.raw` as `/usr/lib/modprobe.d/nvm-nvreg.conf` without changing `/etc/modprobe.d/nvidia.conf` and verified against `/proc/driver/nvidia/params` after loading. On any readback mismatch or unreadable reading, the task attempts to restore the saved original driver only when a usable, checksum-verified saved original is available; otherwise it fails and leaves the replacement driver in place. Home shows configured and active values, and saved local drivers keep and re-verify the parameters they were built with.
+
+Changed:
+
+- TrueNAS 27.0 compatibility: driver replacement, sysext refresh, and host cleanup now coordinate with TrueNAS 27.0's cooperative rootfs protection lock, and GPU-user detection accepts additional container device types so listings do not fail when other devices are attached.
+- Offline build inputs were refreshed to an updated pinned Debian 13 (`trixie-slim`) build image and fixed build-kit package closure; offline builders need to prepare the updated image and packages from this release. The manual-upload fallback NVIDIA Container Toolkit version is now `1.20.3-1` when NVIDIA's index cannot be read.
+- Web UI static assets are now precomputed with gzip compression and ETags, with `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` on API errors.
+
+Fixed:
+
+- Fixed intermittent flakiness in the end-to-end driver-plan single-flight test.
+- For developers: updated Rust, Node, and Docker build dependencies (including `ssh-key` 0.7.1 and TypeScript 7.1.2), cleaned up backend and frontend hot paths, added a cached Rust dependency layer to the Dockerfile, extended OSV scanning to cover the bundled Debian build-kit packages, and moved the unit test module in `src/tasks.rs` to the end of the file so strict `cargo clippy` passes on Rust 1.101 and newer. New API endpoints and fields are documented in the [agent guide](docs/agent.en.md).
+
 ## 0.4.2
 
 Driver updates now put back the persistence mode and custom power limit you had set before the update.
